@@ -102,6 +102,23 @@ the service. Local-build packages are unsigned. Project website:
 <https://ironvault-system.github.io/> (source:
 <https://github.com/IronVault-system/IronVault-system.github.io>).
 
+## Screenshots
+
+Screenshots are from the recorded Windows 11 and Live Recovery VM test runs.
+
+### Windows desktop app
+
+| Backup workspace | Restored Windows disk |
+| --- | --- |
+| ![IronVault Windows desktop app backup workspace](docs/images/windows-gui.jpg) | ![Windows 11 desktop after booting a 64 GiB restored disk](docs/images/windows-restored-desktop.jpg) |
+
+### Live Recovery environment
+
+| Recovery points | Restore files |
+| --- | --- |
+| ![Live Recovery recovery points](docs/images/live-gui.png) | ![Live Recovery restore files](docs/images/live-restore-files.png) |
+| ![Live Recovery diff compare](docs/images/live-diff.png) | ![Live Recovery whole-disk restore plan](docs/images/live-disk-plan.png) |
+
 ## Status
 
 Implemented and tested on Linux, Windows 11 (VM), and FreeBSD 15.2 (VM) as
