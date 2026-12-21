@@ -250,7 +250,7 @@ jobs:
             echo "Artifacts:"
             echo "- \`ironvault_<version>_amd64.deb\` — Debian/Ubuntu package"
             echo "- \`ironvault-<version>-1.*.x86_64.rpm\` — Fedora/RHEL package"
-            echo "- \`ironvault-windows-x64.zip\` — Windows CLI agent and desktop GUI (`.exe` files plus SHA-256 checksums)"
+            echo "- \`ironvault-windows-x64.zip\` — Windows CLI agent and desktop GUI (\`.exe\` files plus SHA-256 checksums)"
             echo "- \`ironvault-freebsd-amd64.tar.gz\` — FreeBSD server/agent tarball with installer"
             echo "- \`ironvault-<version>.pkg\` — FreeBSD package (when the FreeBSD VM packaging step succeeds)"
             echo "- \`ironvault-recovery.iso\` — bootable Debian Live Recovery image"
