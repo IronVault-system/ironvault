@@ -1,0 +1,294 @@
+name: Release
+
+# Triggered by any tag push. A final semver tag (for example v0.2.0) whose
+# commit is on main creates a full GitHub Release. Any other tag (not on main,
+# non-final semver, or with a pre-release suffix such as -rc1/-beta) creates a
+# prerelease.
+on:
+  push:
+    tags:
+      - "**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Determine release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      on_main: ${{ steps.meta.outputs.on_main }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Inspect tag and main ancestry
+        id: meta
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          COMMIT="$(git rev-parse HEAD^{commit})"
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" >/dev/null 2>&1 || true
+          if git merge-base --is-ancestor "${COMMIT}" refs/remotes/origin/main 2>/dev/null; then
+            ON_MAIN=true
+          else
+            ON_MAIN=false
+          fi
+          if printf '%s' "${TAG}" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+$'; then
+            FINAL_SEMVER=true
+          else
+            FINAL_SEMVER=false
+          fi
+          if [ "${ON_MAIN}" = "true" ] && [ "${FINAL_SEMVER}" = "true" ]; then
+            PRERELEASE=false
+          else
+            PRERELEASE=true
+          fi
+          VERSION="$(awk '/^\[workspace.package\]/{f=1} f && /^version *=/{gsub(/[",]/,"",$3); print $3; exit}' Cargo.toml)"
+          VERSION="${VERSION:-0.1.0}"
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "on_main=${ON_MAIN}"
+            echo "prerelease=${PRERELEASE}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG} version=${VERSION} on_main=${ON_MAIN} prerelease=${PRERELEASE}"
+      - name: Summary
+        run: |
+          {
+            echo "### Release metadata"
+            echo ""
+            echo "- Tag: \`${{ steps.meta.outputs.tag }}\`"
+            echo "- Package version: \`${{ steps.meta.outputs.version }}\`"
+            echo "- Tagged commit on main: \`${{ steps.meta.outputs.on_main }}\`"
+            echo "- Prerelease: \`${{ steps.meta.outputs.prerelease }}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  test:
+    name: Format, clippy, and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  linux-deb:
+    name: Build Debian package (bookworm-compatible)
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .deb inside Debian bookworm container
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src" \
+            -w /src \
+            -e CARGO_NET_RETRY=5 \
+            rust:1-bookworm \
+            sh -c '
+              set -eu
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates dpkg binutils >/dev/null
+              cargo build --release --locked -p ironvault-server -p ironvault-agent
+              ./scripts/package-deb.sh
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ironvault-deb
+          path: |
+            dist/linux/*.deb
+            dist/linux/*.deb.sha256
+
+  linux-rpm:
+    name: Build RPM package
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p ironvault-server -p ironvault-agent
+      - run: ./scripts/package-rpm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ironvault-rpm
+          path: |
+            dist/linux/*.rpm
+            dist/linux/*.rpm.sha256
+
+  windows:
+    name: Build Windows CLI and GUI
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cross-build Windows agent and GUI
+        run: ./scripts/build-windows-agent.sh
+      - name: Package Windows archive and checksums
+        run: |
+          set -euo pipefail
+          cd dist/windows
+          sha256sum ironvault-agent.exe ironvault-gui.exe > windows-SHA256SUMS.txt
+          zip -j ironvault-windows-x64.zip ironvault-agent.exe ironvault-gui.exe windows-SHA256SUMS.txt
+          sha256sum ironvault-windows-x64.zip > ironvault-windows-x64.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ironvault-windows
+          path: |
+            dist/windows/ironvault-agent.exe
+            dist/windows/ironvault-gui.exe
+            dist/windows/ironvault-windows-x64.zip
+            dist/windows/ironvault-windows-x64.zip.sha256
+            dist/windows/windows-SHA256SUMS.txt
+
+  freebsd:
+    name: Build FreeBSD server distribution and package
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cross
+        run: cargo install cross --version 0.2.5 --locked
+      - name: Cross-build FreeBSD server and agent tarball
+        run: ./scripts/build-freebsd-server.sh
+      - name: Build FreeBSD .pkg in a FreeBSD VM
+        id: pkg
+        continue-on-error: true
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          release: "15.2"
+          prepare: |
+            env ASSUME_ALWAYS_YES=yes pkg bootstrap -f || true
+          run: |
+            uname -a
+            sh scripts/package-freebsd.sh
+      - name: Upload FreeBSD artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ironvault-freebsd
+          path: |
+            dist/freebsd/ironvault-freebsd-amd64.tar.gz
+            dist/freebsd/ironvault-freebsd-amd64.tar.gz.sha256
+            dist/freebsd/ironvault-*.pkg
+            dist/freebsd/ironvault-*.pkg.sha256
+
+  live-iso:
+    name: Build Live Recovery ISO
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h
+      - name: Build bootable Debian Live Recovery ISO
+        run: |
+          set -euo pipefail
+          ./scripts/build-live-iso.sh
+          cd dist/live
+          sha256sum ironvault-recovery.iso > ironvault-recovery.iso.sha256
+          ls -lh ironvault-recovery.iso*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ironvault-live-recovery
+          path: |
+            dist/live/ironvault-recovery.iso
+            dist/live/ironvault-recovery.iso.sha256
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs:
+      - meta
+      - test
+      - linux-deb
+      - linux-rpm
+      - windows
+      - freebsd
+      - live-iso
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+      - name: Assemble checksums and release notes
+        run: |
+          set -euo pipefail
+          (
+            cd release-files
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+              | sort | xargs -r sha256sum > SHA256SUMS.txt
+          )
+          {
+            echo "Automated release build for tag \`${{ needs.meta.outputs.tag }}\`."
+            echo
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Package version: \`${{ needs.meta.outputs.version }}\`"
+            echo "- Tagged commit on main: \`${{ needs.meta.outputs.on_main }}\`"
+            echo "- Prerelease: \`${{ needs.meta.outputs.prerelease }}\`"
+            echo
+            echo "Artifacts:"
+            echo "- \`ironvault_<version>_amd64.deb\` — Debian/Ubuntu package"
+            echo "- \`ironvault-<version>-1.*.x86_64.rpm\` — Fedora/RHEL package"
+            echo "- \`ironvault-windows-x64.zip\` — Windows CLI agent and desktop GUI (`.exe` files plus SHA-256 checksums)"
+            echo "- \`ironvault-freebsd-amd64.tar.gz\` — FreeBSD server/agent tarball with installer"
+            echo "- \`ironvault-<version>.pkg\` — FreeBSD package (when the FreeBSD VM packaging step succeeds)"
+            echo "- \`ironvault-recovery.iso\` — bootable Debian Live Recovery image"
+            echo "- \`SHA256SUMS.txt\` and individual checksum files"
+            echo
+            echo "Builds are unsigned local/CI artifacts; verify checksums and review before production use."
+            echo "AI-assisted development disclosure: see AI_DISCLOSURE.md in the repository."
+          } > release-notes.md
+          cat release-notes.md
+          ls -lh release-files
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          mapfile -t FILES < <(find release-files -maxdepth 1 -type f | sort)
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${FILES[@]}" --clobber
+            if [ "${PRERELEASE}" = "true" ]; then
+              gh release edit "${TAG}" --title "${TAG}" --notes-file release-notes.md --prerelease
+            else
+              gh release edit "${TAG}" --title "${TAG}" --notes-file release-notes.md
+              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" -F prerelease=false >/dev/null
+            fi
+          else
+            if [ "${PRERELEASE}" = "true" ]; then
+              gh release create "${TAG}" "${FILES[@]}" --title "${TAG}" --notes-file release-notes.md --prerelease --verify-tag
+            else
+              gh release create "${TAG}" "${FILES[@]}" --title "${TAG}" --notes-file release-notes.md --verify-tag
+            fi
+          fi
+      - name: Release summary
+        run: |
+          {
+            echo "### Published release"
+            echo ""
+            echo "- Tag: \`${{ needs.meta.outputs.tag }}\`"
+            echo "- Prerelease: \`${{ needs.meta.outputs.prerelease }}\`"
+            echo "- Release page: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.meta.outputs.tag }}"
+          } >> "${GITHUB_STEP_SUMMARY}"

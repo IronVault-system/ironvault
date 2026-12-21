@@ -316,6 +316,44 @@ FreeBSD server distribution (requires Docker + `cross`; see
 Linux VM, Docker-container, and FreeBSD test results are recorded in
 `docs/linux-freebsd-testing.md`.
 
+## Releases (GitHub Actions)
+
+Pushing any tag triggers `.github/workflows/release.yml`, which runs the test
+suite and builds release artifacts:
+
+- Debian/Ubuntu `.deb` (built inside Debian bookworm for broad glibc compatibility)
+- Fedora/RHEL `.rpm`
+- Windows CLI agent + desktop GUI (`ironvault-windows-x64.zip` and `.exe` files)
+- FreeBSD server/agent tarball (`ironvault-freebsd-amd64.tar.gz`) and, when the
+  FreeBSD VM packaging step succeeds, FreeBSD `.pkg` (`ironvault-<version>.pkg`)
+- Bootable Debian Live Recovery ISO (`ironvault-recovery.iso`)
+- Combined `SHA256SUMS.txt` plus individual checksum files
+
+Release vs. prerelease rules:
+
+- A **final semver tag on `main`**, for example `v0.2.0` (or `0.2.0`), creates
+  a full GitHub Release.
+- **Every other tag** is published as a **prerelease** — tags on commits not in
+  `main`, tags with pre-release suffixes such as `v0.2.0-rc1` or `-beta`, and
+  non-semver tags.
+
+```bash
+# Full release (tag commit must be on main, final semver):
+git tag v0.2.0
+git push origin v0.2.0
+
+# Prerelease examples:
+git tag v0.2.0-rc1
+git push origin v0.2.0-rc1
+```
+
+The workflow creates/updates the GitHub Release for the tag and uploads all
+artifacts. Packages and binaries are unsigned build artifacts; verify checksums.
+The Live Recovery ISO build is the longest job (Debian live-build in Docker),
+and the FreeBSD `.pkg` step runs in a FreeBSD 15.2 VM via
+`vmactions/freebsd-vm@v1` (non-fatal if packaging fails; the tarball is always
+uploaded).
+
 ## Quick start (local demo)
 
 The scripted demo creates a temporary server, runs two backups with a change
