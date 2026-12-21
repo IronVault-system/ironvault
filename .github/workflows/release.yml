@@ -275,7 +275,8 @@ jobs:
               gh release edit "${TAG}" --title "${TAG}" --notes-file release-notes.md --prerelease
             else
               gh release edit "${TAG}" --title "${TAG}" --notes-file release-notes.md
-              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" -F prerelease=false >/dev/null
+              REL_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq .id)"
+              gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${REL_ID}" -F prerelease=false >/dev/null
             fi
           else
             if [ "${PRERELEASE}" = "true" ]; then
