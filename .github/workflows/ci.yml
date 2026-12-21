@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Format, clippy, and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  package-deb:
+    name: Build Debian package
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p ironvault-server -p ironvault-agent
+      - run: ./scripts/package-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ironvault-deb
+          path: |
+            dist/linux/*.deb
+            dist/linux/*.deb.sha256
+
+  package-rpm:
+    name: Build RPM package
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p ironvault-server -p ironvault-agent
+      - run: ./scripts/package-rpm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ironvault-rpm
+          path: |
+            dist/linux/*.rpm
+            dist/linux/*.rpm.sha256
+
+  freebsd-cross-build:
+    name: Cross-build FreeBSD server distribution
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cross
+        run: cargo install cross --version 0.2.5 --locked
+      - run: ./scripts/build-freebsd-server.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ironvault-freebsd
+          path: |
+            dist/freebsd/*.tar.gz
+            dist/freebsd/*.tar.gz.sha256

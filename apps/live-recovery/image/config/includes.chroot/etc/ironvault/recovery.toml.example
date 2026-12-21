@@ -1,0 +1,17 @@
+# IronVault Live Recovery configuration (version 1).
+# Copy to /etc/ironvault/recovery.toml (or pass --config <path>) and use a
+# dedicated read-only recovery credential issued by the server administrator.
+config_version = 1
+
+[recovery]
+server_url = "https://backup.example:8443"
+# CA certificate that signed the server certificate.
+ca_cert = "/etc/ironvault/ca.pem"
+# Token with scope "read" mapped to the backup identity to recover.
+token_file = "/etc/ironvault/recovery.token"
+# Alternatively (discouraged, visible in config):
+# token = "read-only-token"
+# Optional mutual TLS (mTLS) client certificate/key for servers configured with
+# server.client_ca_file. Configure both or neither.
+# client_cert_file = "/etc/ironvault/client-cert.pem"
+# client_key_file = "/etc/ironvault/client-key.pem"

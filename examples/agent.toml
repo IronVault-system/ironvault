@@ -1,0 +1,55 @@
+# Example IronVault Linux/CLI agent configuration (version 1).
+
+config_version = 1
+
+[agent]
+id = "laptop"
+# Agent-to-server connection must use HTTPS/TLS.
+server_url = "https://backup.example:8443"
+# CA certificate used to verify the server certificate.
+ca_cert = "/etc/ironvault/ca.pem"
+# Prefer token_file over an inline token. The file should be readable only by
+# the user running the agent.
+token_file = "/etc/ironvault/agent.token"
+# Alternatively, authenticate with a login name and password (HTTP Basic over
+# TLS, verified against an Argon2id hash on the server). Use EITHER token/
+# token_file OR login + password/password_file, not both.
+# login = "alice"
+# password_file = "/etc/ironvault/agent.password"
+# Local locks, run reports, and status.
+# Optional mutual TLS client certificate/key (both or neither).
+# client_cert_file = "/etc/ironvault/client-cert.pem"
+# client_key_file = "/etc/ironvault/client-key.pem"
+state_dir = "/var/lib/ironvault-agent"
+
+[[jobs]]
+name = "home-docs"
+# Absolute paths. Snapshot paths are derived by stripping the leading `/`
+# (e.g. /home/alice/docs/report.txt -> home/alice/docs/report.txt).
+paths = ["/home/alice/docs", "/home/alice/photos"]
+# Exclusions match paths relative to each source using glob syntax.
+exclude = ["*.tmp", ".cache/**", "**/~$*"]
+# Windows only: read through a VSS shadow copy for open/locked-file
+# consistency. Requires an elevated agent process; failure fails the job
+# rather than falling back to live reads. Ignored on Linux.
+# use_vss = true
+
+# Optional pre/post backup hooks (run with the agent's privileges via
+# /bin/sh -c on Unix or cmd.exe /C on Windows). Hooks receive
+# IRONVAULT_AGENT_ID, IRONVAULT_JOB, IRONVAULT_RUN_ID, IRONVAULT_HOOK, and
+# IRONVAULT_HOOK_INDEX in the environment. A failed pre_backup hook aborts the
+# job before scanning (post_backup still runs for cleanup); a failed
+# post_backup hook marks the run partial.
+# pre_backup = ["pg_dump -Fc --file /var/backups/app.dump appdb"]
+# post_backup = ["rm -f /var/backups/app.dump"]
+
+# Optional native filesystem snapshot provider: "none" (default), "zfs",
+# "btrfs", or "lvm". Sources are read through a temporary read-only snapshot
+# while manifests keep the original source paths (mutually exclusive with
+# use_vss). Requires the corresponding system tools and privileges.
+# filesystem_snapshot = "zfs"
+# Optional Btrfs snapshot target directory (same filesystem, outside source) or
+# LVM mount root (defaults to the system temp directory):
+# snapshot_temp_dir = "/var/tmp/ironvault-snapshots"
+# Optional LVM snapshot size for classic snapshots (thin snapshots may omit):
+# snapshot_size = "1G"

@@ -1,0 +1,17 @@
+[Unit]
+Description=IronVault backup server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ironvault
+Group=ironvault
+ExecStart=/usr/sbin/ironvault-server run --config /etc/ironvault/server.toml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

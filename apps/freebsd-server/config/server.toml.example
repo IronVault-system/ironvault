@@ -1,0 +1,33 @@
+# IronVault server configuration for FreeBSD.
+#
+# Generate TLS certificates (or install organizational PKI certificates):
+#   ironvault-server gen-dev-certs --dir /usr/local/etc/ironvault/tls \
+#       --host backup.example
+#
+# Hash an agent token / password (read from stdin):
+#   printf 'long-random-token\n' | ironvault-server hash-token
+#   printf 'login-password\n' | ironvault-server hash-password
+
+config_version = 1
+
+[server]
+listen = "0.0.0.0:8443"
+cert_file = "/usr/local/etc/ironvault/tls/server-cert.pem"
+key_file = "/usr/local/etc/ironvault/tls/server-key.pem"
+repository = "/var/db/ironvault/repository"
+# Optional repository encryption-at-rest key file:
+#   ironvault-server gen-encryption-key --out /usr/local/etc/ironvault/server.key
+# encryption_key_file = "/usr/local/etc/ironvault/server.key"
+# Optional mutual TLS client certificates:
+# client_ca_file = "/usr/local/etc/ironvault/tls/ca.pem"
+# revoked_client_cert_sha256 = []
+
+[retention]
+daily_days = 30
+monthly_months = 12
+yearly_years = 0
+
+[[agents]]
+id = "laptop"
+token_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+scopes = ["backup", "read"]

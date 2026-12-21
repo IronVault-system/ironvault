@@ -1,0 +1,6 @@
+#!/bin/sh
+# X session client: start the window manager and the recovery GUI.
+export LANG=C.UTF-8
+xset s off -dpms >/dev/null 2>&1 || true
+openbox --sm-disable >/tmp/ironvault-openbox.log 2>&1 &
+exec python3 /usr/local/bin/ironvault-recovery-gui

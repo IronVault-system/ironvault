@@ -1,0 +1,33 @@
+#!/bin/sh
+# Locate recovery.toml on standard paths or on an optical/removable medium.
+# If a medium is found, mount it read-only at /mnt/config and print the config
+# path on stdout (nothing if no configuration was found).
+set -u
+
+for cfg in /etc/ironvault/recovery.toml /mnt/config/recovery.toml; do
+    if [ -f "$cfg" ]; then
+        printf '%s\n' "$cfg"
+        exit 0
+    fi
+done
+
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then
+    SUDO="sudo -n"
+fi
+$SUDO mkdir -p /mnt/config 2>/dev/null || exit 1
+
+for dev in $(lsblk -nrpo NAME,TYPE,RM 2>/dev/null | \
+    awk '$2 == "rom" || (($2 == "disk" || $2 == "part") && $3 == 1) {print $1}'); do
+    if findmnt -n -o TARGET --source "$dev" >/dev/null 2>&1; then
+        continue
+    fi
+    if $SUDO mount -o ro "$dev" /mnt/config 2>/dev/null; then
+        if [ -f /mnt/config/recovery.toml ]; then
+            printf '%s\n' /mnt/config/recovery.toml
+            exit 0
+        fi
+        $SUDO umount /mnt/config 2>/dev/null || true
+    fi
+done
+exit 0

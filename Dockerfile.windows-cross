@@ -1,0 +1,17 @@
+# syntax=docker/dockerfile:1
+
+# Cross-compile the CLI agent for Windows (x86_64-pc-windows-gnu) for testing
+# inside a Windows VM (e.g. the WinApps testbed). This does NOT constitute full
+# Windows product support: Windows drive-letter path mapping, VSS/locked-file
+# handling, Task Scheduler integration, and the Windows GUI are still missing.
+FROM rust:1-bookworm AS cross-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN rustup target add x86_64-pc-windows-gnu
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY apps ./apps
+RUN cargo build --release --locked --target x86_64-pc-windows-gnu -p ironvault-agent -p ironvault-gui

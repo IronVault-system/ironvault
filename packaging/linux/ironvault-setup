@@ -1,0 +1,13 @@
+#!/bin/sh
+# Configure an IronVault installation from distro packages.
+set -eu
+IRONVAULT_SERVER_BIN=/usr/sbin/ironvault-server
+IRONVAULT_AGENT_BIN=/usr/sbin/ironvault-agent
+IRONVAULT_PREFIX=/usr
+IRONVAULT_SKIP_FILE_INSTALL=1
+IRONVAULT_EXAMPLES_DIR=/usr/share/doc/ironvault/examples
+IRONVAULT_SYSTEMD_UNIT_DIR=/usr/lib/systemd/system
+export IRONVAULT_SERVER_BIN IRONVAULT_AGENT_BIN IRONVAULT_PREFIX \
+    IRONVAULT_SKIP_FILE_INSTALL IRONVAULT_EXAMPLES_DIR \
+    IRONVAULT_SYSTEMD_UNIT_DIR
+exec /usr/libexec/ironvault/install-linux-server.sh "$@"

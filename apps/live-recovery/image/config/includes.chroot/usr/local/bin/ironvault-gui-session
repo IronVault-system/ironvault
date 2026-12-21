@@ -1,0 +1,15 @@
+#!/bin/sh
+# Start the graphical recovery console on the VGA console (tty1).
+CFG="$(/usr/local/bin/ironvault-find-config-media 2>/dev/null | tail -n 1 || true)"
+if [ -n "$CFG" ]; then
+    export IRONVAULT_RECOVERY_CONFIG="$CFG"
+fi
+startx /usr/local/bin/ironvault-gui-client -- :0 vt1 -keeptty -novtswitch \
+    > /tmp/ironvault-gui-start.log 2>&1
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "IronVault graphical console failed to start (exit $rc):"
+    tail -n 20 /tmp/ironvault-gui-start.log 2>/dev/null || true
+    sleep 4
+fi
+exit "$rc"

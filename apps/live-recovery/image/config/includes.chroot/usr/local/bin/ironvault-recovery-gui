@@ -1,0 +1,1905 @@
+#!/usr/bin/env python3
+"""IronVault Live Recovery graphical recovery console (Tkinter/ttk).
+
+Runs inside the bootable Debian live image on the VGA console and wraps the
+read-only `ironvault-recovery` CLI with a staged graphical workflow:
+
+  Connect -> Recovery Points -> Restore Files -> Disks & Mounts
+          -> Disk Restore (--plan / --confirm) -> Activity Log
+
+All server communication and verification is delegated to the CLI, so the GUI
+uses exactly the same manifest validation, block hash checks, restore safety
+checks, and destructive disk confirmation workflow as the terminal tool.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import queue
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, ttk
+
+APP_TITLE = "IronVault Live Recovery"
+FONT = "DejaVu Sans"
+MONO = "DejaVu Sans Mono"
+
+SIDEBAR_BG = "#0f172a"
+SIDEBAR_FG = "#cbd5e1"
+SIDEBAR_MUTED = "#64748b"
+BG = "#f1f5f9"
+CARD = "#ffffff"
+BORDER = "#dbe3ee"
+TEXT = "#0f172a"
+MUTED = "#64748b"
+ACCENT = "#2563eb"
+ACCENT_DARK = "#1d4ed8"
+SUCCESS = "#15803d"
+DANGER = "#b91c1c"
+DANGER_DARK = "#991b1b"
+WARN_BG = "#fef3c7"
+WARN_FG = "#92400e"
+
+
+def human_size(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return "-"
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB"]:
+        if value < 1024.0 or unit == "TiB":
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.2f} {unit}"
+        value /= 1024.0
+    return f"{value:.2f} TiB"
+
+
+def format_time(value):
+    if not value:
+        return "-"
+    text = str(value).replace("T", " ")
+    if "." in text:
+        text = text.split(".", 1)[0]
+    return text.rstrip("Z")[:19]
+
+
+def last_nonempty_line(text, default=""):
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    return lines[-1] if lines else default
+
+
+class CommandResult:
+    def __init__(self, cmd, returncode, stdout, stderr, error=None):
+        self.cmd = cmd
+        self.rc = returncode
+        self.stdout = stdout or ""
+        self.stderr = stderr or ""
+        self.error = error
+
+    @property
+    def error_text(self):
+        if self.stderr.strip():
+            return self.stderr.strip()
+        if self.stdout.strip():
+            return self.stdout.strip()
+        if self.error:
+            return str(self.error)
+        return f"command failed with exit code {self.rc}"
+
+
+class RecoveryGui:
+    def __init__(self, root, config_hint):
+        self.root = root
+        self.root.title(APP_TITLE)
+        self.root.configure(bg=BG)
+
+        self.recovery_bin = (
+            os.environ.get("IRONVAULT_RECOVERY_BIN")
+            or shutil.which("ironvault-recovery")
+            or "/usr/local/bin/ironvault-recovery"
+        )
+        self.queue = queue.Queue()
+        self.busy = 0
+        self.log_fh = None
+        self.log_text = None
+        self.log_file = None
+        self._open_log_file()
+
+        self.snapshots = []
+        self.current_entries = []
+        self.disks = []
+        self.plan_code = None
+        self.connected = False
+
+        self.config_var = tk.StringVar(value=config_hint or "")
+        self.status_var = tk.StringVar(value="Ready")
+        self.status_right_var = tk.StringVar(value="No recovery configuration loaded")
+        self.server_display_var = tk.StringVar(value="—")
+        self.state_display_var = tk.StringVar(value="Not connected")
+        self.cred_display_var = tk.StringVar(value="Read-only recovery token")
+        self.connect_message_var = tk.StringVar(
+            value="Load a recovery.toml with a read-only credential to begin."
+        )
+
+        self.points_count_var = tk.StringVar(value="0 recovery points")
+        self.points_detail_var = tk.StringVar(value="Select a recovery point to inspect its contents.")
+
+        self.restore_snapshot_var = tk.StringVar(value="")
+        self.restore_path_var = tk.StringVar(value="")
+        self.restore_target_var = tk.StringVar(value="/mnt/target")
+        self.overwrite_var = tk.BooleanVar(value=False)
+        self.no_preserve_var = tk.BooleanVar(value=False)
+        self.allow_unmounted_var = tk.BooleanVar(value=False)
+        self.restore_result_var = tk.StringVar(value="")
+
+        self.diff_old_var = tk.StringVar(value="")
+        self.diff_new_var = tk.StringVar(value="")
+        self.diff_path_var = tk.StringVar(value="")
+        self.diff_result_var = tk.StringVar(value="")
+
+        self.disk_snapshot_var = tk.StringVar(value="")
+        self.disk_path_var = tk.StringVar(value="")
+        self.disk_entry_detail_var = tk.StringVar(value="Select a snapshot with a disk image entry.")
+        self.disk_target_var = tk.StringVar(value="")
+        self.disk_partition_var = tk.StringVar(value="(whole disk)")
+        self.allow_file_var = tk.BooleanVar(value=False)
+        self.plan_status_var = tk.StringVar(value="Run Plan restore to identify the target and get a confirmation code.")
+        self.confirm_var = tk.StringVar(value="")
+        self.disk_result_var = tk.StringVar(value="")
+
+        self.mount_device_var = tk.StringVar(value="")
+        self.mount_point_var = tk.StringVar(value="/mnt/target")
+
+        self._configure_style()
+        self._build_shell()
+        self._build_connect_page()
+        self._build_points_page()
+        self._build_restore_page()
+        self._build_diff_page()
+        self._build_disks_page()
+        self._build_disk_restore_page()
+        self._build_log_page()
+
+        self.show_page("connect")
+        self.root.update_idletasks()
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = max(980, min(1280, screen_w - 40))
+        height = max(680, min(800, screen_h - 60))
+        x = max(0, (screen_w - width) // 2)
+        y = max(0, (screen_h - height) // 2)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(980, 680)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        self.root.after(100, self.poll_queue)
+        self.root.after(500, self.auto_start)
+
+    # ------------------------------------------------------------------ utils
+    def _open_log_file(self):
+        home = os.path.expanduser("~")
+        path = os.path.join(home, ".ironvault-recovery-gui.log")
+        try:
+            self.log_fh = open(path, "a", encoding="utf-8")
+            self.log_file = path
+        except OSError:
+            try:
+                path = "/tmp/ironvault-recovery-gui.log"
+                self.log_fh = open(path, "a", encoding="utf-8")
+                self.log_file = path
+            except OSError:
+                self.log_fh = None
+
+    def _write_log_file(self, text):
+        if self.log_fh is not None:
+            try:
+                self.log_fh.write(text + "\n")
+                self.log_fh.flush()
+            except OSError:
+                pass
+
+    def _configure_style(self):
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(
+            "Treeview",
+            background="white",
+            fieldbackground="white",
+            foreground=TEXT,
+            rowheight=28,
+            font=(FONT, 10),
+            borderwidth=0,
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", ACCENT)],
+            foreground=[("selected", "white")],
+        )
+        style.configure(
+            "Treeview.Heading",
+            background="#e8eef6",
+            foreground="#334155",
+            font=(FONT, 9, "bold"),
+            relief="flat",
+            padding=(8, 6),
+        )
+        style.map("Treeview.Heading", background=[("active", "#dbe5f1")])
+        style.configure(
+            "TCombobox",
+            fieldbackground="white",
+            background="white",
+            foreground=TEXT,
+            arrowcolor=MUTED,
+            padding=5,
+            bordercolor=BORDER,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "white")],
+            foreground=[("readonly", TEXT)],
+            selectbackground=[("readonly", "white")],
+            selectforeground=[("readonly", TEXT)],
+        )
+        style.configure(
+            "TEntry",
+            fieldbackground="white",
+            foreground=TEXT,
+            padding=6,
+            bordercolor=BORDER,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+        )
+        style.configure(
+            "Card.TCheckbutton",
+            background=CARD,
+            foreground=TEXT,
+            font=(FONT, 9),
+        )
+        style.map("Card.TCheckbutton", background=[("active", CARD)])
+
+    def _card(self, parent):
+        return tk.Frame(
+            parent,
+            bg=CARD,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            bd=0,
+        )
+
+    def _primary_button(self, parent, text, command):
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=ACCENT,
+            fg="white",
+            activebackground=ACCENT_DARK,
+            activeforeground="white",
+            bd=0,
+            padx=16,
+            pady=8,
+            font=(FONT, 10, "bold"),
+            cursor="hand2",
+            highlightthickness=0,
+        )
+
+    def _secondary_button(self, parent, text, command):
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg="#e2e8f0",
+            fg=TEXT,
+            activebackground="#cbd5e1",
+            activeforeground=TEXT,
+            bd=0,
+            padx=14,
+            pady=7,
+            font=(FONT, 9, "bold"),
+            cursor="hand2",
+            highlightthickness=0,
+        )
+
+    def _danger_button(self, parent, text, command):
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=DANGER,
+            fg="white",
+            activebackground=DANGER_DARK,
+            activeforeground="white",
+            bd=0,
+            padx=16,
+            pady=8,
+            font=(FONT, 10, "bold"),
+            cursor="hand2",
+            highlightthickness=0,
+        )
+
+    def _make_tree(self, parent, columns, headings, widths, height=8, selectmode="browse"):
+        frame = tk.Frame(parent, bg=CARD)
+        tree = ttk.Treeview(
+            frame,
+            columns=columns,
+            show="headings",
+            height=height,
+            selectmode=selectmode,
+        )
+        for col, heading, width in zip(columns, headings, widths):
+            tree.heading(col, text=heading, anchor="w")
+            tree.column(col, width=width, minwidth=50, anchor="w", stretch=(col == columns[-1]))
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        return frame, tree
+
+    def _readonly_text(self, parent, height, bg="#0b1220", fg="#e2e8f0", font=None):
+        frame = tk.Frame(parent, bg=bg)
+        text = tk.Text(
+            frame,
+            height=height,
+            bg=bg,
+            fg=fg,
+            insertbackground=fg,
+            relief="flat",
+            bd=0,
+            wrap="word",
+            font=font or (MONO, 9),
+        )
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set, state="disabled")
+        text.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        return frame, text
+
+    def set_text(self, widget, value):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", value)
+        widget.configure(state="disabled")
+
+    def set_status(self, text, kind="info"):
+        self.status_var.set(text)
+        colors = {"info": "#334155", "success": SUCCESS, "error": DANGER, "busy": ACCENT_DARK}
+        self.status_label.configure(fg=colors.get(kind, "#334155"))
+
+    def append_log(self, text):
+        lines = (text or "").rstrip().splitlines() or [""]
+        stamp = datetime.datetime.now().strftime("%H:%M:%S")
+        for line in lines:
+            formatted = f"[{stamp}] {line}"
+            self._write_log_file(formatted)
+            if self.log_text is not None:
+                self.log_text.configure(state="normal")
+                self.log_text.insert("end", formatted + "\n")
+                self.log_text.see("end")
+                self.log_text.configure(state="disabled")
+                if int(self.log_text.index("end-1c").split(".")[0]) > 6000:
+                    self.log_text.delete("1.0", "1000.0")
+
+    # ---------------------------------------------------------------- commands
+    def run_command(self, cmd, callback=None):
+        self.busy += 1
+        self.append_log("$ " + shlex.join(cmd))
+        self.set_status("Working…", "busy")
+
+        def worker():
+            try:
+                completed = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=900,
+                )
+                result = CommandResult(
+                    cmd, completed.returncode, completed.stdout, completed.stderr
+                )
+            except Exception as exc:  # noqa: BLE001 - display any failure
+                result = CommandResult(cmd, 127, "", str(exc), exc)
+            self.queue.put((callback, result))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def run_cli(self, args, callback=None, include_config=True):
+        cmd = [self.recovery_bin]
+        if include_config:
+            config = self.config_var.get().strip()
+            if not config:
+                self.set_status("Select a recovery configuration file first", "error")
+                return
+            cmd += ["--config", config]
+        cmd += list(args)
+        self.run_command(cmd, callback)
+
+    def run_sequence(self, commands, callback):
+        def step(index):
+            if index >= len(commands):
+                callback(None)
+                return
+
+            def after(result):
+                if result.rc != 0:
+                    callback(result)
+                    return
+                step(index + 1)
+
+            self.run_command(commands[index], after)
+
+        step(0)
+
+    def poll_queue(self):
+        while True:
+            try:
+                callback, result = self.queue.get_nowait()
+            except queue.Empty:
+                break
+            if result.stdout.strip():
+                self.append_log(result.stdout.rstrip())
+            if result.stderr.strip():
+                self.append_log(result.stderr.rstrip())
+            if result.rc != 0:
+                self.append_log(f"[command exited with status {result.rc}]")
+            self.busy = max(0, self.busy - 1)
+            if callback is not None:
+                try:
+                    callback(result)
+                except Exception as exc:  # noqa: BLE001 - keep UI alive
+                    self.append_log(f"GUI internal error: {exc}")
+                    self.set_status("Internal GUI error — see Activity Log", "error")
+        self.root.after(100, self.poll_queue)
+
+    # ------------------------------------------------------------------ layout
+    def _build_shell(self):
+        self.root.grid_rowconfigure(0, weight=1)
+        self.root.grid_columnconfigure(1, weight=1)
+
+        sidebar = tk.Frame(self.root, bg=SIDEBAR_BG, width=222)
+        sidebar.grid(row=0, column=0, sticky="nsew")
+        sidebar.grid_propagate(False)
+
+        tk.Label(
+            sidebar,
+            text="IronVault",
+            bg=SIDEBAR_BG,
+            fg="white",
+            font=(FONT, 20, "bold"),
+        ).pack(anchor="w", padx=22, pady=(24, 0))
+        tk.Label(
+            sidebar,
+            text="LIVE RECOVERY",
+            bg=SIDEBAR_BG,
+            fg="#60a5fa",
+            font=(FONT, 9, "bold"),
+        ).pack(anchor="w", padx=24, pady=(0, 18))
+
+        tk.Frame(sidebar, bg="#1e293b", height=1).pack(fill="x", padx=18, pady=(0, 12))
+
+        self.nav_buttons = {}
+        nav_items = [
+            ("connect", "1   Connect"),
+            ("points", "2   Recovery Points"),
+            ("restore", "3   Restore Files"),
+            ("diff", "4   Diff / Compare"),
+            ("disks", "5   Disks & Mounts"),
+            ("diskrestore", "6   Disk Restore"),
+            ("log", "7   Activity Log"),
+        ]
+        for key, label in nav_items:
+            button = tk.Button(
+                sidebar,
+                text=label,
+                command=lambda k=key: self.show_page(k),
+                anchor="w",
+                padx=22,
+                pady=11,
+                bg=SIDEBAR_BG,
+                fg=SIDEBAR_FG,
+                activebackground=ACCENT,
+                activeforeground="white",
+                bd=0,
+                highlightthickness=0,
+                font=(FONT, 10),
+                cursor="hand2",
+            )
+            button.pack(fill="x", padx=10, pady=2)
+            self.nav_buttons[key] = button
+
+        bottom = tk.Frame(sidebar, bg=SIDEBAR_BG)
+        bottom.pack(side="bottom", fill="x", padx=22, pady=18)
+        tk.Label(
+            bottom,
+            text="Read-only server access\nSnapshots stay immutable",
+            justify="left",
+            bg=SIDEBAR_BG,
+            fg=SIDEBAR_MUTED,
+            font=(FONT, 8),
+        ).pack(anchor="w")
+        tk.Label(
+            bottom,
+            text="ironvault-recovery-gui  v0.1.0",
+            bg=SIDEBAR_BG,
+            fg=SIDEBAR_MUTED,
+            font=(FONT, 8),
+        ).pack(anchor="w", pady=(8, 0))
+
+        self.content = tk.Frame(self.root, bg=BG)
+        self.content.grid(row=0, column=1, sticky="nsew")
+        self.content.grid_rowconfigure(0, weight=1)
+        self.content.grid_columnconfigure(0, weight=1)
+
+        self.statusbar = tk.Frame(self.content, bg="#e2e8f0", height=30)
+        self.statusbar.pack(side="bottom", fill="x")
+        self.statusbar.pack_propagate(False)
+        self.status_label = tk.Label(
+            self.statusbar,
+            textvariable=self.status_var,
+            bg="#e2e8f0",
+            fg="#334155",
+            font=(FONT, 9),
+            anchor="w",
+        )
+        self.status_label.pack(side="left", padx=16, pady=5)
+        tk.Label(
+            self.statusbar,
+            textvariable=self.status_right_var,
+            bg="#e2e8f0",
+            fg="#64748b",
+            font=(FONT, 9),
+            anchor="e",
+        ).pack(side="right", padx=16, pady=5)
+
+        self.page_container = tk.Frame(self.content, bg=BG)
+        self.page_container.pack(side="top", fill="both", expand=True)
+        self.page_container.grid_rowconfigure(0, weight=1)
+        self.page_container.grid_columnconfigure(0, weight=1)
+        self.pages = {}
+
+    def _new_page(self, key, title, subtitle):
+        page = tk.Frame(self.page_container, bg=BG)
+        page.grid(row=0, column=0, sticky="nsew")
+        header = tk.Frame(page, bg=BG)
+        header.pack(fill="x", padx=24, pady=(18, 0))
+        tk.Label(
+            header,
+            text=title,
+            bg=BG,
+            fg=TEXT,
+            font=(FONT, 20, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            header,
+            text=subtitle,
+            bg=BG,
+            fg=MUTED,
+            font=(FONT, 10),
+        ).pack(anchor="w", pady=(2, 0))
+        body = tk.Frame(page, bg=BG)
+        body.pack(fill="both", expand=True, padx=24, pady=(14, 16))
+        self.pages[key] = page
+        return body
+
+    def show_page(self, key):
+        for name, button in self.nav_buttons.items():
+            if name == key:
+                button.configure(bg=ACCENT, fg="white", font=(FONT, 10, "bold"))
+            else:
+                button.configure(bg=SIDEBAR_BG, fg=SIDEBAR_FG, font=(FONT, 10))
+        self.pages[key].tkraise()
+        if key == "log" and self.log_text is not None:
+            self.log_text.see("end")
+
+    # ----------------------------------------------------------- connect page
+    def _build_connect_page(self):
+        body = self._new_page(
+            "connect",
+            "Connect to the recovery server",
+            "Use a recovery.toml configuration containing a read-only credential.",
+        )
+
+        card = self._card(body)
+        card.pack(fill="x", pady=(0, 14))
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="x", padx=18, pady=16)
+        tk.Label(
+            inner,
+            text="Recovery configuration file",
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT, 12, "bold"),
+        ).pack(anchor="w")
+        row = tk.Frame(inner, bg=CARD)
+        row.pack(fill="x", pady=(10, 0))
+        entry = ttk.Entry(row, textvariable=self.config_var, font=(FONT, 10))
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<Return>", lambda _e: self.connect_config())
+        self._secondary_button(row, "Browse…", self.browse_config).pack(side="left", padx=(8, 0))
+        self._secondary_button(row, "Scan media", self.scan_media).pack(side="left", padx=(8, 0))
+        self._primary_button(row, "Load & Connect", self.connect_config).pack(
+            side="left", padx=(8, 0)
+        )
+        tk.Label(
+            inner,
+            textvariable=self.connect_message_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            wraplength=850,
+            justify="left",
+        ).pack(anchor="w", pady=(10, 0))
+
+        info = self._card(body)
+        info.pack(fill="x", pady=(0, 14))
+        inner = tk.Frame(info, bg=CARD)
+        inner.pack(fill="x", padx=18, pady=16)
+        tk.Label(
+            inner,
+            text="Connection status",
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT, 12, "bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        fields = [
+            ("Server", self.server_display_var),
+            ("State", self.state_display_var),
+            ("Credential", self.cred_display_var),
+        ]
+        for idx, (label, var) in enumerate(fields, start=1):
+            tk.Label(
+                inner,
+                text=label,
+                bg=CARD,
+                fg=MUTED,
+                font=(FONT, 9, "bold"),
+                width=12,
+                anchor="w",
+            ).grid(row=idx, column=0, sticky="w", pady=3)
+            tk.Label(
+                inner,
+                textvariable=var,
+                bg=CARD,
+                fg=TEXT,
+                font=(FONT, 10),
+                anchor="w",
+            ).grid(row=idx, column=1, sticky="w", pady=3)
+
+        safety = tk.Frame(body, bg=WARN_BG, highlightbackground="#fcd34d", highlightthickness=1)
+        safety.pack(fill="x")
+        tk.Label(
+            safety,
+            text=(
+                "Safety: the recovery credential is read-only and cannot modify or delete "
+                "snapshots. Whole-disk restores always require a two-step Plan / confirmation-code "
+                "workflow, and mounted targets are refused."
+            ),
+            bg=WARN_BG,
+            fg=WARN_FG,
+            font=(FONT, 9),
+            justify="left",
+            wraplength=850,
+            padx=16,
+            pady=12,
+        ).pack(anchor="w")
+
+    def browse_config(self):
+        initial = os.path.dirname(self.config_var.get().strip()) or "/mnt/config"
+        if not os.path.isdir(initial):
+            initial = "/"
+        path = filedialog.askopenfilename(
+            title="Select recovery.toml",
+            initialdir=initial,
+            filetypes=[("TOML configuration", "*.toml"), ("All files", "*")],
+        )
+        if path:
+            self.config_var.set(path)
+            self.connect_config()
+
+    def scan_media(self):
+        helper = "/usr/local/bin/ironvault-find-config-media"
+        if not os.path.exists(helper):
+            self.set_status("Removable-media scan helper is not installed", "error")
+            return
+        self.set_status("Scanning removable media for recovery.toml…", "busy")
+
+        def done(result):
+            lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+            path = lines[-1] if lines else ""
+            if result.rc == 0 and path and os.path.isfile(path):
+                self.config_var.set(path)
+                self.append_log(f"Found recovery configuration on removable media: {path}")
+                self.connect_config()
+            else:
+                self.set_status("No recovery.toml found on removable media", "error")
+
+        self.run_command([helper], done)
+
+    def connect_config(self):
+        config = self.config_var.get().strip()
+        if not config or not os.path.isfile(config):
+            self.connected = False
+            self.state_display_var.set("Configuration not found")
+            self.connect_message_var.set(f"Configuration file not found: {config or '(empty)'}")
+            self.set_status("Select a valid recovery.toml configuration file", "error")
+            return
+        self.connected = False
+        self.server_display_var.set("…")
+        self.state_display_var.set("Validating configuration…")
+        self.cred_display_var.set("Read-only recovery token")
+        self.connect_message_var.set("Validating configuration…")
+        self.set_status("Validating recovery configuration…", "busy")
+        self.run_cli(["validate-config"], self._on_validated)
+
+    def _on_validated(self, result):
+        if result.rc != 0:
+            self.connected = False
+            self.state_display_var.set("Invalid configuration")
+            message = last_nonempty_line(result.error_text, "Configuration validation failed")
+            self.connect_message_var.set(message)
+            self.status_right_var.set("No recovery configuration loaded")
+            self.set_status("Configuration validation failed", "error")
+            return
+        match = re.search(r"server\s+(\S+?)\)", result.stdout)
+        server = match.group(1) if match else self.config_var.get()
+        self.server_display_var.set(server)
+        self.state_display_var.set("Connecting to server…")
+        self.connect_message_var.set("Configuration valid; querying recovery points…")
+        self.refresh_history(initial=True)
+
+    def refresh_history(self, initial=False):
+        self.run_cli(["history", "--json"], lambda result: self._on_history(result, initial))
+
+    def _on_history(self, result, initial):
+        if result.rc != 0:
+            self.connected = False
+            self.state_display_var.set("Connection failed")
+            message = last_nonempty_line(result.error_text, "History request failed")
+            self.connect_message_var.set(message)
+            self.status_right_var.set("No server connection")
+            self.set_status("Failed to load recovery points — see Activity Log", "error")
+            return
+        try:
+            data = json.loads(result.stdout or "[]")
+            if not isinstance(data, list):
+                raise ValueError("history response is not a list")
+        except Exception as exc:  # noqa: BLE001
+            self.connected = False
+            self.state_display_var.set("Invalid server response")
+            self.connect_message_var.set(f"Could not parse snapshot history: {exc}")
+            self.set_status("Invalid snapshot history response", "error")
+            return
+
+        self.snapshots = data
+        self.connected = True
+        count = len(data)
+        self.state_display_var.set(f"Connected — {count} recovery point(s)")
+        self.cred_display_var.set("Read-only token verified")
+        self.connect_message_var.set(
+            "Connected successfully. Browse recovery points or restore files and disks."
+        )
+        self.status_right_var.set(f"{self.server_display_var.get()}  •  read-only")
+        self.populate_snapshots()
+        self.set_status(f"Loaded {count} recovery point(s)", "success")
+        if initial:
+            self.show_page("points")
+            children = self.points_tree.get_children()
+            if children:
+                self.points_tree.selection_set(children[0])
+                self.points_tree.focus(children[0])
+                self._on_point_selected()
+
+    # ------------------------------------------------------ recovery points
+    def _build_points_page(self):
+        body = self._new_page(
+            "points",
+            "Recovery points",
+            "Immutable snapshots visible to this read-only credential.",
+        )
+        body.grid_rowconfigure(0, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+        card = self._card(body)
+        card.grid(row=0, column=0, sticky="nsew")
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+
+        header = tk.Frame(inner, bg=CARD)
+        header.pack(fill="x", pady=(0, 10))
+        tk.Label(
+            header,
+            text="Committed snapshots",
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT, 12, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            header,
+            textvariable=self.points_count_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+        ).pack(side="left", padx=(10, 0))
+        self._secondary_button(header, "Refresh", lambda: self.refresh_history(initial=False)).pack(
+            side="right"
+        )
+
+        tree_frame, self.points_tree = self._make_tree(
+            inner,
+            ("snapshot", "created", "job", "status", "files", "disks", "size"),
+            ("SNAPSHOT", "CREATED", "JOB", "STATUS", "FILES", "DISKS", "SIZE"),
+            (320, 160, 65, 75, 62, 62, 88),
+            height=12,
+        )
+        tree_frame.pack(fill="both", expand=True)
+        self.points_tree.bind("<<TreeviewSelect>>", self._on_point_selected)
+        self.points_tree.bind("<Double-1>", lambda _e: self.show_page("restore"))
+
+        footer = tk.Frame(inner, bg=CARD)
+        footer.pack(fill="x", pady=(10, 0))
+        tk.Label(
+            footer,
+            textvariable=self.points_detail_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            anchor="w",
+            wraplength=520,
+            justify="left",
+        ).pack(side="left", fill="x", expand=True)
+        self._secondary_button(
+            footer, "Open in Disk Restore", lambda: self.show_page("diskrestore")
+        ).pack(side="right", padx=(8, 0))
+        self._primary_button(
+            footer, "Open in Restore Files", lambda: self.show_page("restore")
+        ).pack(side="right")
+
+    def populate_snapshots(self):
+        self.points_tree.delete(*self.points_tree.get_children())
+        ids = []
+        for snapshot in self.snapshots:
+            snap_id = snapshot.get("snapshot_id", "")
+            ids.append(snap_id)
+            values = (
+                snap_id,
+                format_time(snapshot.get("created_at")),
+                snapshot.get("job", ""),
+                snapshot.get("status", ""),
+                snapshot.get("file_count", 0),
+                snapshot.get("disk_image_count", 0),
+                human_size(snapshot.get("total_bytes", 0)),
+            )
+            self.points_tree.insert("", "end", values=values)
+        self.points_count_var.set(f"{len(ids)} recovery point(s)")
+
+        for combo, var in (
+            (self.restore_snapshot_combo, self.restore_snapshot_var),
+            (self.disk_snapshot_combo, self.disk_snapshot_var),
+        ):
+            combo.configure(values=ids)
+            current = combo.get()
+            if current not in ids:
+                current = ids[0] if ids else ""
+                combo.set(current)
+                var.set(current)
+        for combo in (self.diff_old_combo, self.diff_new_combo):
+            combo.configure(values=ids)
+        if ids:
+            if self.diff_old_var.get() not in ids:
+                self.diff_old_var.set(ids[-1])
+            if self.diff_new_var.get() not in ids or len(ids) == 1:
+                self.diff_new_var.set(ids[-2] if len(ids) >= 2 else ids[0])
+        else:
+            self.diff_old_var.set("")
+            self.diff_new_var.set("")
+
+    def _on_point_selected(self, _event=None):
+        selection = self.points_tree.selection()
+        if not selection:
+            return
+        values = self.points_tree.item(selection[0], "values")
+        if not values:
+            return
+        snap_id = values[0]
+        self.points_detail_var.set(f"{snap_id} — loading snapshot contents…")
+        self.restore_snapshot_combo.set(snap_id)
+        self.restore_snapshot_var.set(snap_id)
+        self.disk_snapshot_combo.set(snap_id)
+        self.disk_snapshot_var.set(snap_id)
+        self.restore_path_var.set("")
+        self.restore_result_var.set("")
+        self.clear_plan()
+        self.load_browse(snap_id)
+
+    def _on_restore_snapshot_changed(self, _event=None):
+        snap_id = self.restore_snapshot_combo.get().strip()
+        self.restore_snapshot_var.set(snap_id)
+        self.restore_path_var.set("")
+        self.restore_result_var.set("")
+        self.load_browse(snap_id)
+
+    def _on_disk_snapshot_changed(self, _event=None):
+        snap_id = self.disk_snapshot_combo.get().strip()
+        self.disk_snapshot_var.set(snap_id)
+        self.disk_path_var.set("")
+        self.clear_plan()
+        self.load_browse(snap_id)
+
+    def load_browse(self, snap_id):
+        if not snap_id:
+            return
+        self.run_cli(
+            ["browse", snap_id, "--json"],
+            lambda result: self._on_browse(result, snap_id),
+        )
+
+    def _on_browse(self, result, snap_id):
+        if result.rc != 0:
+            self.set_status("Failed to browse snapshot — see Activity Log", "error")
+            self.points_detail_var.set("Could not load snapshot contents")
+            return
+        try:
+            entries = json.loads(result.stdout or "[]")
+            if not isinstance(entries, list):
+                raise ValueError("browse response is not a list")
+        except Exception as exc:  # noqa: BLE001
+            self.set_status(f"Could not parse snapshot contents: {exc}", "error")
+            return
+        self.current_entries = entries
+        self.entries_tree.delete(*self.entries_tree.get_children())
+        file_count = 0
+        dir_count = 0
+        disk_paths = []
+        for entry in entries:
+            kind = entry.get("kind", "")
+            path = entry.get("path", "")
+            if kind == "file":
+                file_count += 1
+                display_kind = "file"
+                size = human_size(entry.get("size", 0))
+            elif kind == "dir":
+                dir_count += 1
+                display_kind = "dir"
+                size = "-"
+            elif kind == "symlink":
+                display_kind = "symlink"
+                size = f"-> {entry.get('target', '')}"
+            elif kind == "disk_image":
+                display_kind = "disk"
+                size = human_size(entry.get("size", 0))
+                disk_paths.append(path)
+            else:
+                display_kind = kind or "?"
+                size = human_size(entry.get("size", 0)) if "size" in entry else "-"
+            self.entries_tree.insert("", "end", values=(display_kind, size, path))
+
+        self.disk_entry_combo.configure(values=disk_paths)
+        current_disk = self.disk_path_var.get().strip()
+        if current_disk not in disk_paths:
+            current_disk = disk_paths[0] if disk_paths else ""
+            self.disk_path_var.set(current_disk)
+        self._refresh_disk_entry_details(current_disk)
+        self.points_detail_var.set(
+            f"{snap_id} — {file_count} file(s), {dir_count} directorie(s), {len(disk_paths)} disk image(s)"
+        )
+        self.set_status(
+            f"Browsed {snap_id}: {len(entries)} entry(ies)", "info"
+        )
+
+    # ----------------------------------------------------------- restore page
+    def _build_restore_page(self):
+        body = self._new_page(
+            "restore",
+            "Restore files",
+            "Restore a file or directory from a snapshot into a mounted target filesystem.",
+        )
+        body.grid_rowconfigure(0, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+
+        card = self._card(body)
+        card.grid(row=0, column=0, sticky="nsew", pady=(0, 12))
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+
+        top = tk.Frame(inner, bg=CARD)
+        top.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            top,
+            text="Snapshot",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9, "bold"),
+        ).pack(side="left")
+        self.restore_snapshot_combo = ttk.Combobox(
+            top,
+            textvariable=self.restore_snapshot_var,
+            state="readonly",
+            width=42,
+            font=(FONT, 9),
+        )
+        self.restore_snapshot_combo.pack(side="left", padx=(8, 0))
+        self.restore_snapshot_combo.bind("<<ComboboxSelected>>", self._on_restore_snapshot_changed)
+        tk.Label(
+            top,
+            text="Snapshot path",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9, "bold"),
+        ).pack(side="left", padx=(18, 0))
+        ttk.Entry(top, textvariable=self.restore_path_var, font=(FONT, 9)).pack(
+            side="left", fill="x", expand=True, padx=(8, 0)
+        )
+
+        tree_frame, self.entries_tree = self._make_tree(
+            inner,
+            ("type", "size", "path"),
+            ("TYPE", "SIZE", "SNAPSHOT PATH"),
+            (80, 110, 680),
+            height=8,
+        )
+        tree_frame.pack(fill="both", expand=True)
+        self.entries_tree.bind("<<TreeviewSelect>>", self._on_entry_selected)
+
+        form = self._card(body)
+        form.grid(row=1, column=0, sticky="ew")
+        inner = tk.Frame(form, bg=CARD)
+        inner.pack(fill="x", padx=16, pady=14)
+        tk.Label(
+            inner,
+            text="Target directory (mount point)",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9, "bold"),
+        ).grid(row=0, column=0, sticky="w")
+        target_row = tk.Frame(inner, bg=CARD)
+        target_row.grid(row=0, column=1, sticky="ew", padx=(10, 0))
+        ttk.Entry(target_row, textvariable=self.restore_target_var, font=(FONT, 10)).pack(
+            side="left", fill="x", expand=True
+        )
+        self._secondary_button(target_row, "Browse…", self.browse_restore_target).pack(
+            side="left", padx=(8, 0)
+        )
+        inner.grid_columnconfigure(1, weight=1)
+
+        options = tk.Frame(inner, bg=CARD)
+        options.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 2))
+        ttk.Checkbutton(
+            options,
+            text="Overwrite existing files (otherwise preserve as .ironvault-backup-*)",
+            variable=self.overwrite_var,
+            style="Card.TCheckbutton",
+            command=self._sync_preserve_checkbox,
+        ).pack(side="left", padx=(0, 18))
+        self.no_preserve_check = ttk.Checkbutton(
+            options,
+            text="Do not preserve replaced files",
+            variable=self.no_preserve_var,
+            style="Card.TCheckbutton",
+        )
+        self.no_preserve_check.pack(side="left")
+        self.no_preserve_check.configure(state="disabled")
+        ttk.Checkbutton(
+            inner,
+            text="Allow target that is not a mount point (testing only)",
+            variable=self.allow_unmounted_var,
+            style="Card.TCheckbutton",
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 2))
+
+        actions = tk.Frame(inner, bg=CARD)
+        actions.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self._primary_button(actions, "Restore Files", self.do_restore).pack(side="left")
+        self.restore_result_label = tk.Label(
+            actions,
+            textvariable=self.restore_result_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            justify="left",
+            anchor="w",
+            wraplength=520,
+        )
+        self.restore_result_label.pack(side="left", padx=(12, 0), fill="x", expand=True)
+
+    def _sync_preserve_checkbox(self):
+        if self.overwrite_var.get():
+            self.no_preserve_check.configure(state="normal")
+        else:
+            self.no_preserve_var.set(False)
+            self.no_preserve_check.configure(state="disabled")
+
+    def browse_restore_target(self):
+        initial = self.restore_target_var.get().strip() or "/mnt"
+        if not os.path.isdir(initial):
+            initial = "/"
+        path = filedialog.askdirectory(title="Select mounted target directory", initialdir=initial)
+        if path:
+            self.restore_target_var.set(path)
+
+    def _on_entry_selected(self, _event=None):
+        selection = self.entries_tree.selection()
+        if not selection:
+            return
+        values = self.entries_tree.item(selection[0], "values")
+        if len(values) >= 3:
+            self.restore_path_var.set(values[2])
+            self.restore_result_var.set(f"Selected {values[0]}: {values[2]}")
+            self.restore_result_label.configure(fg=MUTED)
+
+    def do_restore(self):
+        snapshot = self.restore_snapshot_var.get().strip()
+        path = self.restore_path_var.get().strip()
+        target = self.restore_target_var.get().strip()
+        if not snapshot or not path or not target:
+            self.restore_result_var.set("Choose a snapshot, a snapshot path, and a target directory.")
+            self.restore_result_label.configure(fg=DANGER)
+            self.set_status("Restore fields are incomplete", "error")
+            return
+        args = ["restore", snapshot, path, "--to", target]
+        if self.overwrite_var.get():
+            args.append("--overwrite")
+            if self.no_preserve_var.get():
+                args.append("--no-preserve")
+        if self.allow_unmounted_var.get():
+            args.append("--allow-unmounted-target")
+        self.restore_result_var.set("Restoring files…")
+        self.restore_result_label.configure(fg=ACCENT_DARK)
+        self.set_status("Restoring files…", "busy")
+        self.run_cli(args, self._on_restore_done)
+
+    def _on_restore_done(self, result):
+        if result.rc == 0:
+            summary = last_nonempty_line(result.stdout, "Restore complete")
+            self.restore_result_var.set(summary)
+            self.restore_result_label.configure(fg=SUCCESS)
+            self.set_status(summary, "success")
+        else:
+            message = last_nonempty_line(result.error_text, "Unknown error")
+            self.restore_result_var.set(f"Restore failed: {message}")
+            self.restore_result_label.configure(fg=DANGER)
+            self.set_status("Restore failed — see Activity Log", "error")
+
+    # ------------------------------------------------------------- diff page
+    def _build_diff_page(self):
+        body = self._new_page(
+            "diff",
+            "Compare file versions",
+            "Compare a text, JSON, CSV/TSV, or XML file between two recovery points (read-only).",
+        )
+        body.grid_rowconfigure(0, weight=0)
+        body.grid_rowconfigure(1, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+
+        selector = self._card(body)
+        selector.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        inner = tk.Frame(selector, bg=CARD)
+        inner.pack(fill="x", padx=16, pady=14)
+        inner.grid_columnconfigure(1, weight=1)
+        inner.grid_columnconfigure(3, weight=1)
+
+        tk.Label(
+            inner, text="Older snapshot", bg=CARD, fg=MUTED, font=(FONT, 9, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=4)
+        self.diff_old_combo = ttk.Combobox(
+            inner,
+            textvariable=self.diff_old_var,
+            state="readonly",
+            width=38,
+            font=(FONT, 9),
+        )
+        self.diff_old_combo.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=4)
+        tk.Label(
+            inner, text="Newer snapshot", bg=CARD, fg=MUTED, font=(FONT, 9, "bold")
+        ).grid(row=0, column=2, sticky="w", padx=(18, 0), pady=4)
+        self.diff_new_combo = ttk.Combobox(
+            inner,
+            textvariable=self.diff_new_var,
+            state="readonly",
+            width=38,
+            font=(FONT, 9),
+        )
+        self.diff_new_combo.grid(row=0, column=3, sticky="ew", padx=(8, 0), pady=4)
+
+        tk.Label(
+            inner, text="Snapshot path", bg=CARD, fg=MUTED, font=(FONT, 9, "bold")
+        ).grid(row=1, column=0, sticky="w", pady=4)
+        path_row = tk.Frame(inner, bg=CARD)
+        path_row.grid(row=1, column=1, columnspan=3, sticky="ew", padx=(8, 0), pady=4)
+        ttk.Entry(path_row, textvariable=self.diff_path_var, font=(FONT, 10)).pack(
+            side="left", fill="x", expand=True
+        )
+        self._primary_button(path_row, "Compare Files", self.compare_files).pack(
+            side="left", padx=(10, 0)
+        )
+
+        tk.Label(
+            inner,
+            textvariable=self.diff_result_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            anchor="w",
+            justify="left",
+            wraplength=850,
+        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+
+        result_card = self._card(body)
+        result_card.grid(row=1, column=0, sticky="nsew")
+        inner = tk.Frame(result_card, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+        tk.Label(
+            inner, text="Unified diff output", bg=CARD, fg=TEXT, font=(FONT, 12, "bold")
+        ).pack(anchor="w", pady=(0, 8))
+        frame, self.diff_text = self._readonly_text(inner, height=16)
+        frame.pack(fill="both", expand=True)
+        self.set_text(
+            self.diff_text,
+            "Select two recovery points and a snapshot-relative file path, then click Compare Files.\n"
+            "The comparison is read-only and the older/newer order is determined by server timestamps.",
+        )
+
+    def compare_files(self):
+        older = self.diff_old_var.get().strip()
+        newer = self.diff_new_var.get().strip()
+        path = self.diff_path_var.get().strip()
+        if not older or not newer or not path:
+            self.diff_result_var.set("Choose older/newer snapshots and a snapshot path first.")
+            self.set_status("Diff fields are incomplete", "error")
+            return
+        self.diff_result_var.set("Comparing file versions…")
+        self.set_text(self.diff_text, "Comparing file versions…")
+        self.set_status("Comparing file versions…", "busy")
+        self.run_cli(["diff", older, newer, path], self._on_diff_done)
+
+    def _on_diff_done(self, result):
+        if result.rc == 0:
+            output = result.stdout.rstrip()
+            self.set_text(self.diff_text, output or "No differences found.")
+            note = last_nonempty_line(result.stderr)
+            if note:
+                self.diff_result_var.set(f"Comparison complete — {note}")
+            else:
+                self.diff_result_var.set("Comparison complete.")
+            self.set_status("File comparison complete", "success")
+        else:
+            message = last_nonempty_line(result.error_text, "diff failed")
+            self.set_text(self.diff_text, result.error_text)
+            self.diff_result_var.set(f"Comparison failed: {message}")
+            self.set_status("File comparison failed — see Activity Log", "error")
+
+    # ------------------------------------------------------------ disks page
+    def _build_disks_page(self):
+        body = self._new_page(
+            "disks",
+            "Disks & mounts",
+            "Discover local block devices, mount a target filesystem, and choose restore targets.",
+        )
+        body.grid_rowconfigure(0, weight=3)
+        body.grid_rowconfigure(1, weight=2)
+        body.grid_columnconfigure(0, weight=1)
+
+        card = self._card(body)
+        card.grid(row=0, column=0, sticky="nsew", pady=(0, 12))
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+        header = tk.Frame(inner, bg=CARD)
+        header.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            header,
+            text="Local block devices (read-only discovery)",
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT, 12, "bold"),
+        ).pack(side="left")
+        self._secondary_button(header, "Refresh disks", self.refresh_disks).pack(side="right")
+
+        tree_frame, self.disks_tree = self._make_tree(
+            inner,
+            ("device", "type", "size", "info", "removable"),
+            ("DEVICE", "TYPE", "SIZE", "MODEL / SERIAL", "REMOVABLE"),
+            (160, 95, 105, 340, 90),
+            height=7,
+        )
+        tree_frame.pack(fill="both", expand=True)
+
+        controls = tk.Frame(inner, bg=CARD)
+        controls.pack(fill="x", pady=(10, 0))
+        tk.Label(
+            controls,
+            text="Mount point",
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9, "bold"),
+        ).pack(side="left")
+        ttk.Entry(controls, textvariable=self.mount_point_var, width=22, font=(FONT, 9)).pack(
+            side="left", padx=(8, 0)
+        )
+        self._primary_button(controls, "Mount selected device", self.mount_selected).pack(
+            side="left", padx=(10, 0)
+        )
+        self._secondary_button(
+            controls, "Use as disk restore target", self.use_selected_device_as_disk_target
+        ).pack(side="left", padx=(8, 0))
+
+        mounts_card = self._card(body)
+        mounts_card.grid(row=1, column=0, sticky="nsew")
+        inner = tk.Frame(mounts_card, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+        header = tk.Frame(inner, bg=CARD)
+        header.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            header,
+            text="Mounted filesystems",
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT, 12, "bold"),
+        ).pack(side="left")
+        self._secondary_button(
+            header, "Use selected mount for file restore", self.use_selected_mount
+        ).pack(side="right", padx=(8, 0))
+        self._secondary_button(header, "Unmount", self.unmount_selected).pack(side="right")
+
+        tree_frame, self.mounts_tree = self._make_tree(
+            inner,
+            ("mount", "device", "type", "options"),
+            ("MOUNT POINT", "DEVICE", "TYPE", "OPTIONS"),
+            (200, 180, 100, 400),
+            height=5,
+        )
+        tree_frame.pack(fill="both", expand=True)
+
+    def refresh_disks(self):
+        self.run_cli(["disks", "--json"], self._on_disks, include_config=False)
+
+    def _on_disks(self, result):
+        if result.rc != 0:
+            message = last_nonempty_line(result.error_text, "disk discovery failed")
+            self.set_status(f"Disk discovery failed: {message}", "error")
+            return
+        try:
+            disks = json.loads(result.stdout or "[]")
+            if not isinstance(disks, list):
+                raise ValueError("disks response is not a list")
+        except Exception as exc:  # noqa: BLE001
+            self.set_status(f"Could not parse disks: {exc}", "error")
+            return
+        self.disks = disks
+        self.disks_tree.delete(*self.disks_tree.get_children())
+        paths = []
+        for disk in disks:
+            model = disk.get("model") or "-"
+            serial = disk.get("serial") or "-"
+            removable = "yes" if disk.get("removable") else "no"
+            self.disks_tree.insert(
+                "",
+                "end",
+                values=(
+                    disk.get("path", ""),
+                    "disk",
+                    disk.get("size_human", human_size(disk.get("size_bytes", 0))),
+                    f"{model} / {serial}",
+                    removable,
+                ),
+            )
+            paths.append(disk.get("path", ""))
+            for part in disk.get("partitions", []):
+                self.disks_tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        part.get("path", ""),
+                        "partition",
+                        part.get("size_human", human_size(part.get("size_bytes", 0))),
+                        f"part of {disk.get('name', '')}",
+                        removable,
+                    ),
+                )
+                paths.append(part.get("path", ""))
+        self.disk_target_combo.configure(values=paths)
+        self.set_status(f"Found {len(paths)} block device(s)/partition(s)", "info")
+
+    def refresh_mounts(self):
+        self.mounts_tree.delete(*self.mounts_tree.get_children())
+        pseudo = {
+            "proc",
+            "sysfs",
+            "devtmpfs",
+            "devpts",
+            "tmpfs",
+            "cgroup",
+            "cgroup2",
+            "overlay",
+            "ramfs",
+            "securityfs",
+            "pstore",
+            "bpf",
+            "autofs",
+            "debugfs",
+            "tracefs",
+            "mqueue",
+            "hugetlbfs",
+            "fusectl",
+            "configfs",
+            "binfmt_misc",
+            "efivarfs",
+            "rpc_pipefs",
+        }
+        try:
+            with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as handle:
+                lines = handle.readlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            source, target, fstype, options = parts[:4]
+            target = target.replace("\\040", " ")
+            if not (target.startswith("/mnt") or target.startswith("/media")):
+                continue
+            if fstype in pseudo:
+                continue
+            self.mounts_tree.insert("", "end", values=(target, source, fstype, options))
+
+    def mount_selected(self):
+        selection = self.disks_tree.selection()
+        if not selection:
+            self.set_status("Select a disk or partition to mount first", "error")
+            return
+        values = self.disks_tree.item(selection[0], "values")
+        if not values:
+            return
+        device = values[0]
+        mount_point = self.mount_point_var.get().strip() or "/mnt/target"
+        self.mount_point_var.set(mount_point)
+        if os.path.ismount(mount_point):
+            self.set_status(f"{mount_point} is already mounted", "error")
+            return
+        self.mount_device_var.set(device)
+        self.set_status(f"Mounting {device} on {mount_point}…", "busy")
+        self.run_sequence(
+            [
+                ["sudo", "-n", "mkdir", "-p", mount_point],
+                ["sudo", "-n", "mount", device, mount_point],
+            ],
+            self._on_mount_done,
+        )
+
+    def _on_mount_done(self, result):
+        if result is not None and result.rc != 0:
+            message = last_nonempty_line(result.error_text, "mount failed")
+            self.set_status(f"Mount failed: {message}", "error")
+            return
+        self.refresh_disks()
+        self.refresh_mounts()
+        self.set_status(f"Mounted {self.mount_device_var.get()} on {self.mount_point_var.get()}", "success")
+
+    def unmount_selected(self):
+        selection = self.mounts_tree.selection()
+        if selection:
+            mount_point = self.mounts_tree.item(selection[0], "values")[0]
+        else:
+            mount_point = self.mount_point_var.get().strip()
+        if not mount_point or mount_point in ("/", "/mnt", "/media"):
+            self.set_status("Select a specific mount point to unmount", "error")
+            return
+        self.set_status(f"Unmounting {mount_point}…", "busy")
+        self.run_command(["sudo", "-n", "umount", mount_point], self._on_unmount_done)
+
+    def _on_unmount_done(self, result):
+        if result.rc != 0:
+            message = last_nonempty_line(result.error_text, "unmount failed")
+            self.set_status(f"Unmount failed: {message}", "error")
+            return
+        self.refresh_disks()
+        self.refresh_mounts()
+        self.set_status("Unmounted filesystem", "success")
+
+    def use_selected_mount(self):
+        selection = self.mounts_tree.selection()
+        if not selection:
+            self.set_status("Select a mounted filesystem first", "error")
+            return
+        mount_point = self.mounts_tree.item(selection[0], "values")[0]
+        self.restore_target_var.set(mount_point)
+        self.show_page("restore")
+        self.set_status(f"File restore target set to {mount_point}", "info")
+
+    def use_selected_device_as_disk_target(self):
+        selection = self.disks_tree.selection()
+        if not selection:
+            self.set_status("Select a disk or partition first", "error")
+            return
+        device = self.disks_tree.item(selection[0], "values")[0]
+        self.disk_target_var.set(device)
+        self.show_page("diskrestore")
+        self.set_status(f"Disk restore target set to {device}", "info")
+
+    # ------------------------------------------------------ disk restore page
+    def _build_disk_restore_page(self):
+        body = self._new_page(
+            "diskrestore",
+            "Whole-disk / partition restore",
+            "Two-step destructive write: Plan identifies the target and prints a confirmation code.",
+        )
+        body.grid_rowconfigure(0, weight=0)
+        body.grid_rowconfigure(1, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+
+        card = self._card(body)
+        card.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="x", padx=16, pady=14)
+        inner.grid_columnconfigure(1, weight=1)
+
+        tk.Label(
+            inner, text="Snapshot", bg=CARD, fg=MUTED, font=(FONT, 9, "bold")
+        ).grid(row=0, column=0, sticky="w", pady=4)
+        row0 = tk.Frame(inner, bg=CARD)
+        row0.grid(row=0, column=1, sticky="ew", padx=(10, 0), pady=4)
+        self.disk_snapshot_combo = ttk.Combobox(
+            row0,
+            textvariable=self.disk_snapshot_var,
+            state="readonly",
+            width=38,
+            font=(FONT, 9),
+        )
+        self.disk_snapshot_combo.pack(side="left")
+        self.disk_snapshot_combo.bind("<<ComboboxSelected>>", self._on_disk_snapshot_changed)
+        tk.Label(
+            row0, text="Disk image entry", bg=CARD, fg=MUTED, font=(FONT, 9, "bold")
+        ).pack(side="left", padx=(18, 0))
+        self.disk_entry_combo = ttk.Combobox(
+            row0,
+            textvariable=self.disk_path_var,
+            state="readonly",
+            width=34,
+            font=(FONT, 9),
+        )
+        self.disk_entry_combo.pack(side="left", padx=(8, 0))
+        self.disk_entry_combo.bind("<<ComboboxSelected>>", self._on_disk_entry_changed)
+
+        tk.Label(
+            inner,
+            textvariable=self.disk_entry_detail_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            justify="left",
+            wraplength=850,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 8))
+
+        tk.Label(
+            inner, text="Target device", bg=CARD, fg=MUTED, font=(FONT, 9, "bold")
+        ).grid(row=2, column=0, sticky="w", pady=4)
+        target_row = tk.Frame(inner, bg=CARD)
+        target_row.grid(row=2, column=1, sticky="ew", padx=(10, 0), pady=4)
+        self.disk_target_combo = ttk.Combobox(
+            target_row,
+            textvariable=self.disk_target_var,
+            font=(FONT, 10),
+            width=28,
+        )
+        self.disk_target_combo.pack(side="left")
+        self._secondary_button(target_row, "Refresh disks", self.refresh_disks).pack(
+            side="left", padx=(8, 0)
+        )
+        tk.Label(
+            target_row, text="Partition", bg=CARD, fg=MUTED, font=(FONT, 9, "bold")
+        ).pack(side="left", padx=(18, 0))
+        self.disk_partition_combo = ttk.Combobox(
+            target_row,
+            textvariable=self.disk_partition_var,
+            state="readonly",
+            width=20,
+            font=(FONT, 9),
+            values=["(whole disk)"],
+        )
+        self.disk_partition_combo.pack(side="left", padx=(8, 0))
+        self.disk_partition_combo.bind("<<ComboboxSelected>>", lambda _e: self.clear_plan())
+        ttk.Checkbutton(
+            target_row,
+            text="Allow regular-file target (testing only)",
+            variable=self.allow_file_var,
+            style="Card.TCheckbutton",
+            command=self.clear_plan,
+        ).pack(side="left", padx=(14, 0))
+
+        plan_card = self._card(body)
+        plan_card.grid(row=1, column=0, sticky="nsew")
+        inner = tk.Frame(plan_card, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+
+        header = tk.Frame(inner, bg=CARD)
+        header.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            header, text="Step 1 — Plan (read-only)", bg=CARD, fg=TEXT, font=(FONT, 11, "bold")
+        ).pack(side="left")
+        self._primary_button(header, "Plan restore", self.plan_disk_restore).pack(side="right")
+
+        plan_frame, self.plan_text = self._readonly_text(inner, height=6)
+        plan_frame.pack(fill="both", expand=True)
+        self.set_text(
+            self.plan_text,
+            "Select a snapshot with a disk image entry and a target device, then click Plan restore.\n"
+            "No data is written during planning.",
+        )
+        tk.Label(
+            inner,
+            textvariable=self.plan_status_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9, "bold"),
+            justify="left",
+            wraplength=850,
+        ).pack(anchor="w", pady=(8, 8))
+
+        confirm = tk.Frame(inner, bg=CARD)
+        confirm.pack(fill="x")
+        tk.Label(
+            confirm,
+            text="Step 2 — Confirmation code",
+            bg=CARD,
+            fg=TEXT,
+            font=(FONT, 10, "bold"),
+        ).pack(side="left")
+        self.confirm_entry = ttk.Entry(
+            confirm,
+            textvariable=self.confirm_var,
+            width=22,
+            font=(MONO, 11),
+        )
+        self.confirm_entry.pack(side="left", padx=(10, 0))
+        self._danger_button(confirm, "Confirm & Write Target", self.confirm_disk_restore).pack(
+            side="left", padx=(10, 0)
+        )
+        self.disk_result_label = tk.Label(
+            inner,
+            textvariable=self.disk_result_var,
+            bg=CARD,
+            fg=MUTED,
+            font=(FONT, 9),
+            anchor="w",
+            justify="left",
+            wraplength=850,
+        )
+        self.disk_result_label.pack(fill="x", pady=(8, 0))
+
+    def _refresh_disk_entry_details(self, path):
+        entry = None
+        for candidate in self.current_entries:
+            if candidate.get("kind") == "disk_image" and candidate.get("path") == path:
+                entry = candidate
+                break
+        if entry is None:
+            self.disk_entry_detail_var.set("Select a snapshot containing a disk image entry.")
+            self.disk_partition_combo.configure(values=["(whole disk)"])
+            self.disk_partition_var.set("(whole disk)")
+            return
+        partitions = entry.get("partitions") or []
+        names = ["(whole disk)"] + [p.get("name", "") for p in partitions if p.get("name")]
+        self.disk_partition_combo.configure(values=names)
+        if self.disk_partition_var.get() not in names:
+            self.disk_partition_var.set(names[0])
+        sector = entry.get("sector_size") or 512
+        detail = (
+            f"{path} — {human_size(entry.get('size', 0))}, sector size {sector}, "
+            f"{len(partitions)} recorded partition(s), model {entry.get('model') or '-'}, "
+            f"serial {entry.get('serial') or '-'}, source {entry.get('device') or '-'}"
+        )
+        self.disk_entry_detail_var.set(detail)
+
+    def _on_disk_entry_changed(self, _event=None):
+        path = self.disk_entry_combo.get().strip()
+        self.disk_path_var.set(path)
+        self._refresh_disk_entry_details(path)
+        self.clear_plan()
+
+    def clear_plan(self):
+        self.plan_code = None
+        self.plan_status_var.set(
+            "Run Plan restore to identify the target and get a confirmation code."
+        )
+        self.confirm_var.set("")
+        self.disk_result_var.set("")
+        if hasattr(self, "disk_result_label"):
+            self.disk_result_label.configure(fg=MUTED)
+        if hasattr(self, "plan_text") and self.plan_text.winfo_exists():
+            self.set_text(
+                self.plan_text,
+                "Select a snapshot with a disk image entry and a target device, then click Plan restore.\n"
+                "No data is written during planning.",
+            )
+
+    def _disk_restore_args(self, include_confirm=None, plan=False):
+        snapshot = self.disk_snapshot_var.get().strip()
+        entry = self.disk_path_var.get().strip()
+        target = self.disk_target_var.get().strip()
+        if not snapshot or not entry or not target:
+            return None, "Choose a snapshot, disk image entry, and target device."
+        args = ["restore-disk", snapshot, entry, "--to", target]
+        partition = self.disk_partition_var.get().strip()
+        if partition and partition != "(whole disk)":
+            args += ["--partition", partition]
+        if self.allow_file_var.get():
+            args.append("--allow-file-target")
+        if plan:
+            args.append("--plan")
+        if include_confirm is not None:
+            args += ["--confirm", include_confirm]
+        return args, None
+
+    def plan_disk_restore(self):
+        args, error = self._disk_restore_args(plan=True)
+        if error:
+            self.disk_result_var.set(error)
+            self.disk_result_label.configure(fg=DANGER)
+            self.set_status(error, "error")
+            return
+        self.plan_code = None
+        self.confirm_var.set("")
+        self.plan_status_var.set("Planning restore — no data will be written…")
+        self.disk_result_var.set("Planning restore…")
+        self.disk_result_label.configure(fg=ACCENT_DARK)
+        self.set_status("Planning disk restore…", "busy")
+        self.run_cli(args, self._on_disk_plan)
+
+    def _on_disk_plan(self, result):
+        if result.rc != 0:
+            message = last_nonempty_line(result.error_text, "plan failed")
+            self.set_text(self.plan_text, result.error_text)
+            self.plan_status_var.set(f"Plan failed: {message}")
+            self.disk_result_var.set(f"Plan failed: {message}")
+            self.disk_result_label.configure(fg=DANGER)
+            self.set_status("Disk restore plan failed", "error")
+            return
+        self.set_text(self.plan_text, result.stdout.rstrip())
+        match = re.search(r"Required confirmation code:\s*([0-9a-fA-F]{16})", result.stdout)
+        if not match:
+            self.plan_status_var.set("Plan succeeded, but no confirmation code was found in the output.")
+            self.disk_result_var.set("Plan output missing confirmation code")
+            self.disk_result_label.configure(fg=DANGER)
+            self.set_status("Unexpected plan output", "error")
+            return
+        self.plan_code = match.group(1).lower()
+        self.plan_status_var.set(
+            f"Plan ready. Type confirmation code {self.plan_code} below to enable the destructive write."
+        )
+        self.disk_result_var.set("Plan complete — review target identity, then confirm with the code.")
+        self.disk_result_label.configure(fg=ACCENT_DARK)
+        self.set_status("Plan ready — explicit confirmation required", "info")
+        self.confirm_entry.focus_set()
+
+    def confirm_disk_restore(self):
+        if not self.plan_code:
+            self.disk_result_var.set("Run Plan restore first to obtain the required confirmation code.")
+            self.disk_result_label.configure(fg=DANGER)
+            self.set_status("Run Plan restore first", "error")
+            return
+        code = self.confirm_var.get().strip().lower()
+        if not code:
+            self.disk_result_var.set("Enter the confirmation code printed by the plan.")
+            self.disk_result_label.configure(fg=DANGER)
+            self.set_status("Confirmation code is required", "error")
+            return
+        if code != self.plan_code:
+            self.disk_result_var.set(
+                "Confirmation code does not match the current plan. Nothing was written."
+            )
+            self.disk_result_label.configure(fg=DANGER)
+            self.set_status("Confirmation code mismatch — nothing written", "error")
+            return
+        args, error = self._disk_restore_args(include_confirm=code)
+        if error:
+            self.disk_result_var.set(error)
+            self.disk_result_label.configure(fg=DANGER)
+            self.set_status(error, "error")
+            return
+        self.disk_result_var.set("Writing target — do not interrupt…")
+        self.disk_result_label.configure(fg=ACCENT_DARK)
+        self.set_status("Writing disk image to target…", "busy")
+        self.run_cli(args, self._on_disk_confirm)
+
+    def _on_disk_confirm(self, result):
+        if result.rc == 0:
+            summary = last_nonempty_line(result.stdout, "Disk restore complete")
+            self.disk_result_var.set(summary)
+            self.disk_result_label.configure(fg=SUCCESS)
+            self.plan_status_var.set("Disk restore complete.")
+            self.plan_code = None
+            self.confirm_var.set("")
+            self.set_status("Disk restore complete", "success")
+        else:
+            message = last_nonempty_line(result.error_text, "restore failed")
+            self.disk_result_var.set(f"Disk restore failed: {message}")
+            self.disk_result_label.configure(fg=DANGER)
+            self.set_status("Disk restore failed — see Activity Log", "error")
+
+    # --------------------------------------------------------------- log page
+    def _build_log_page(self):
+        body = self._new_page(
+            "log",
+            "Activity log",
+            "Commands executed by the recovery console and their full output.",
+        )
+        body.grid_rowconfigure(0, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+        card = self._card(body)
+        card.grid(row=0, column=0, sticky="nsew")
+        inner = tk.Frame(card, bg=CARD)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+        header = tk.Frame(inner, bg=CARD)
+        header.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            header, text="Recovery console events", bg=CARD, fg=TEXT, font=(FONT, 12, "bold")
+        ).pack(side="left")
+        if self.log_file:
+            tk.Label(
+                header,
+                text=f"Log file: {self.log_file}",
+                bg=CARD,
+                fg=MUTED,
+                font=(FONT, 8),
+            ).pack(side="left", padx=(12, 0))
+        self._secondary_button(header, "Clear", self.clear_log).pack(side="right")
+        frame, self.log_text = self._readonly_text(inner, height=20)
+        frame.pack(fill="both", expand=True)
+
+    def clear_log(self):
+        if self.log_text is not None:
+            self.log_text.configure(state="normal")
+            self.log_text.delete("1.0", "end")
+            self.log_text.configure(state="disabled")
+
+    # -------------------------------------------------------------- lifecycle
+    def auto_start(self):
+        self.refresh_mounts()
+        self.refresh_disks()
+        config = self.config_var.get().strip()
+        if config and os.path.isfile(config):
+            self.connect_config()
+        elif os.path.exists("/usr/local/bin/ironvault-find-config-media"):
+            self.scan_media()
+        else:
+            self.set_status("Choose a recovery.toml configuration or scan removable media")
+
+    def on_close(self):
+        if self.log_fh is not None:
+            try:
+                self.log_fh.close()
+            except OSError:
+                pass
+        self.root.destroy()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="IronVault Live Recovery GUI")
+    parser.add_argument("--config", help="Path to recovery.toml")
+    args = parser.parse_args()
+
+    config = args.config or os.environ.get("IRONVAULT_RECOVERY_CONFIG")
+    if not config:
+        for candidate in ("/etc/ironvault/recovery.toml", "/mnt/config/recovery.toml"):
+            if os.path.isfile(candidate):
+                config = candidate
+                break
+    if not config:
+        config = ""
+
+    root = tk.Tk()
+    RecoveryGui(root, config)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

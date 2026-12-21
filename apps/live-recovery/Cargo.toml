@@ -1,0 +1,27 @@
+[package]
+name = "ironvault-recovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ironvault-recovery"
+path = "src/main.rs"
+
+[dependencies]
+ironvault-core = { path = "../../crates/core" }
+ironvault-client = { path = "../../crates/client" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+ironvault-server = { path = "../server" }
+tokio.workspace = true
+axum-server.workspace = true
+rustls.workspace = true
+reqwest.workspace = true

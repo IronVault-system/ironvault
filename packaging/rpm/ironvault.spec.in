@@ -1,0 +1,43 @@
+%global debug_package %{nil}
+
+Name:           ironvault
+Version:        @VERSION@
+Release:        1%{?dist}
+Summary:        IronVault backup server and agent
+License:        Apache-2.0
+URL:            https://example.invalid/ironvault
+Recommends:     systemd
+
+%description
+Open-source backup and recovery system with content-addressed snapshots,
+an HTTPS backup server, CLI agent, optional embedded web configuration UI,
+and pre/post hooks plus ZFS/Btrfs/LVM filesystem snapshot providers.
+Run "sudo ironvault-setup" after installation to generate TLS/config/credentials
+and enable the systemd service.
+
+%install
+rm -rf %{buildroot}
+install -d %{buildroot}/usr/sbin %{buildroot}/usr/libexec/ironvault \
+    %{buildroot}/usr/lib/systemd/system %{buildroot}/usr/share/doc/ironvault/examples
+install -m 0755 @REPO@/target/release/ironvault-server %{buildroot}/usr/sbin/ironvault-server
+install -m 0755 @REPO@/target/release/ironvault-agent %{buildroot}/usr/sbin/ironvault-agent
+install -m 0755 @REPO@/scripts/install-linux-server.sh %{buildroot}/usr/libexec/ironvault/install-linux-server.sh
+install -m 0755 @REPO@/packaging/linux/ironvault-setup %{buildroot}/usr/sbin/ironvault-setup
+install -m 0644 @REPO@/packaging/linux/ironvault.service %{buildroot}/usr/lib/systemd/system/ironvault.service
+install -m 0644 @REPO@/examples/server.toml %{buildroot}/usr/share/doc/ironvault/examples/server.toml
+install -m 0644 @REPO@/examples/agent.toml %{buildroot}/usr/share/doc/ironvault/examples/agent.toml
+install -m 0644 @REPO@/README.md %{buildroot}/usr/share/doc/ironvault/README.md
+
+%files
+/usr/sbin/ironvault-server
+/usr/sbin/ironvault-agent
+/usr/sbin/ironvault-setup
+/usr/libexec/ironvault/install-linux-server.sh
+/usr/lib/systemd/system/ironvault.service
+/usr/share/doc/ironvault/README.md
+/usr/share/doc/ironvault/examples/server.toml
+/usr/share/doc/ironvault/examples/agent.toml
+
+%changelog
+* Mon Dec 21 2026 IronVault Maintainers <ironvault@example.invalid> - @VERSION@-1
+- Initial package

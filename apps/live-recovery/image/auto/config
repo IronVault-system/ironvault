@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+lb config noauto \
+  --distribution bookworm \
+  --archive-areas "main contrib non-free-firmware" \
+  --binary-images iso-hybrid \
+  --bootloaders syslinux,grub-efi \
+  --apt-recommends false \
+  --debian-installer false \
+  --memtest none \
+  --linux-flavours amd64 \
+  --iso-application "IronVault Live Recovery" \
+  --iso-publisher "IronVault" \
+  --iso-volume "IRONVAULT_RECOVERY" \
+  --bootappend-live "boot=live components console=tty0 console=ttyS0,115200n8 quiet" \
+  "$@"

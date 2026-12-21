@@ -1,0 +1,14 @@
+# IronVault FreeBSD/Linux CLI agent configuration.
+config_version = 1
+
+[agent]
+id = "freebsd-client"
+server_url = "https://backup.example:8443"
+ca_cert = "/usr/local/etc/ironvault/ca.pem"
+token_file = "/usr/local/etc/ironvault/agent.token"
+state_dir = "/var/db/ironvault-agent"
+
+[[jobs]]
+name = "etc-and-home"
+paths = ["/usr/local/etc", "/home"]
+exclude = ["*.tmp", ".cache/**"]

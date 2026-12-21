@@ -1,0 +1,7 @@
+#!/bin/sh
+# Configure an IronVault installation from the FreeBSD package.
+set -eu
+IRONVAULT_SKIP_FILE_INSTALL=1
+IRONVAULT_EXAMPLES_DIR=/usr/local/share/examples/ironvault
+export IRONVAULT_SKIP_FILE_INSTALL IRONVAULT_EXAMPLES_DIR
+exec /usr/local/libexec/ironvault/install.sh "$@"

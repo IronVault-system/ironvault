@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IronVault Admin</title>
+  <link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+  <main class="shell">
+    <section id="login-view" class="login-card" aria-labelledby="login-title">
+      <div class="brand-row">
+        <div class="logo" aria-hidden="true">IV</div>
+        <div>
+          <p class="eyebrow">IronVault</p>
+          <h1 id="login-title">Server configuration</h1>
+        </div>
+      </div>
+      <p class="muted">Sign in with an admin-scoped login and password. The connection uses the server's HTTPS certificate.</p>
+      <form id="login-form" novalidate>
+        <label class="field" for="login-user">
+          <span class="field-label">Login</span>
+          <input id="login-user" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <label class="field" for="login-pass">
+          <span class="field-label">Password</span>
+          <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" class="primary">Sign in</button>
+        <p id="login-error" class="error" role="alert" hidden></p>
+      </form>
+      <p class="muted small">Credentials stay in this page's memory only and are sent only to this server over HTTPS.</p>
+    </section>
+
+    <section id="admin-view" hidden>
+      <header class="topbar">
+        <div class="brand-row">
+          <div class="logo" aria-hidden="true">IV</div>
+          <div>
+            <p class="eyebrow">IronVault</p>
+            <h1>Server configuration</h1>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="signed-in-as" class="muted small"></span>
+          <button type="button" id="sign-out">Sign out</button>
+        </div>
+      </header>
+
+      <div id="banner" class="banner" role="status" hidden></div>
+      <div id="load-error" class="error-panel" role="alert" hidden></div>
+
+      <form id="config-form" novalidate>
+        <section class="card" aria-labelledby="server-heading">
+          <h2 id="server-heading">Server</h2>
+          <p class="muted">Changes are validated and written atomically to <code id="config-path">server.toml</code>. Agent and retention changes apply immediately; changes to server settings below require a server restart.</p>
+          <div class="grid two">
+            <label class="field" for="server-listen">
+              <span class="field-label">Listen address</span>
+              <input id="server-listen" placeholder="0.0.0.0:8443" spellcheck="false" required>
+            </label>
+            <label class="field" for="server-repository">
+              <span class="field-label">Repository directory</span>
+              <input id="server-repository" spellcheck="false" required>
+            </label>
+            <label class="field" for="server-cert-file">
+              <span class="field-label">TLS certificate file</span>
+              <input id="server-cert-file" spellcheck="false" required>
+            </label>
+            <label class="field" for="server-key-file">
+              <span class="field-label">TLS private key file</span>
+              <input id="server-key-file" spellcheck="false" required>
+            </label>
+            <label class="field" for="server-encryption-key-file">
+              <span class="field-label">Encryption key file (optional)</span>
+              <input id="server-encryption-key-file" placeholder="Leave empty for an unencrypted repository" spellcheck="false">
+            </label>
+            <label class="field" for="server-client-ca-file">
+              <span class="field-label">Client CA file for mTLS (optional)</span>
+              <input id="server-client-ca-file" placeholder="Leave empty to disable mTLS" spellcheck="false">
+            </label>
+          </div>
+          <label class="field" for="server-revoked">
+            <span class="field-label">Revoked client certificate fingerprints (one per line)</span>
+            <textarea id="server-revoked" rows="3" spellcheck="false" placeholder="64-character lowercase hex SHA-256, one per line"></textarea>
+          </label>
+          <p class="muted small">Listen address, TLS/mTLS, repository, and encryption key changes require a server restart. Key rotation still uses <code>ironvault-server rotate-key</code> offline.</p>
+        </section>
+
+        <section class="card" aria-labelledby="retention-heading">
+          <h2 id="retention-heading">Retention policy</h2>
+          <p class="muted">Retention is enforced by the server after committed snapshots. Snapshots are immutable and read-only recovery credentials stay read-only.</p>
+          <div class="grid three">
+            <label class="field" for="retention-daily">
+              <span class="field-label">Daily window (days)</span>
+              <input id="retention-daily" type="number" min="0" max="36500" step="1" required>
+            </label>
+            <label class="field" for="retention-monthly">
+              <span class="field-label">Monthly pins (months)</span>
+              <input id="retention-monthly" type="number" min="0" max="1200" step="1" required>
+            </label>
+            <label class="field" for="retention-yearly">
+              <span class="field-label">Yearly pins (years)</span>
+              <input id="retention-yearly" type="number" min="0" max="200" step="1" required>
+            </label>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="agents-heading">
+          <div class="section-head">
+            <div>
+              <h2 id="agents-heading">Agents &amp; credentials</h2>
+              <p class="muted">Use <code>backup</code> / <code>read</code> scopes for agents and read-only recovery credentials. The <code>admin</code> scope grants access to this configuration interface; keep at least one admin login + password.</p>
+            </div>
+            <button type="button" id="add-agent">Add agent</button>
+          </div>
+          <div id="agents" class="agents"></div>
+        </section>
+
+        <footer class="actions">
+          <button type="button" id="reload-config">Reload</button>
+          <button type="submit" class="primary" id="save-config">Save configuration</button>
+        </footer>
+      </form>
+    </section>
+  </main>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

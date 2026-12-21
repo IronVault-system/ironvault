@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+
+# Stage 1: build the recovery binary against Debian bookworm (glibc 2.36) so
+# it runs inside the Debian bookworm live image.
+FROM rust:1-bookworm AS recovery-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY apps ./apps
+RUN cargo build --release --locked -p ironvault-recovery
+
+# Stage 2: Debian live-build environment preloaded with the recovery target
+# planning files and the compiled recovery binary. Run `lb build` in a
+# privileged container (see scripts/build-live-iso.sh).
+FROM debian:bookworm AS iso-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        live-build live-config live-boot \
+        xorriso squashfs-tools debootstrap \
+        syslinux syslinux-common syslinux-efi isolinux extlinux \
+        grub-efi-amd64-bin grub-pc-bin mtools dosfstools ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+COPY apps/live-recovery/image/auto ./auto
+COPY apps/live-recovery/image/config ./config
+COPY --from=recovery-builder /src/target/release/ironvault-recovery /build/config/includes.chroot/usr/local/bin/ironvault-recovery
+RUN chmod 0755 /build/auto/config \
+    /build/config/includes.chroot/usr/local/bin/ironvault-recovery \
+    /build/config/includes.chroot/usr/local/bin/ironvault-recovery-gui \
+    /build/config/includes.chroot/usr/local/bin/ironvault-find-config-media \
+    /build/config/includes.chroot/usr/local/bin/ironvault-gui-session \
+    /build/config/includes.chroot/usr/local/bin/ironvault-gui-client
+
+# Stage 3: tiny QEMU runtime used by scripts/test-live-iso-qemu.sh.
+FROM debian:bookworm-slim AS qemu-tester
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends qemu-system-x86 ovmf ca-certificates procps \
+    && rm -rf /var/lib/apt/lists/*

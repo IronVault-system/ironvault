@@ -1,0 +1,27 @@
+[package]
+name = "ironvault-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ironvault-agent"
+path = "src/main.rs"
+
+[dependencies]
+ironvault-core = { path = "../../crates/core" }
+ironvault-client = { path = "../../crates/client" }
+ironvault-agent-ops = { path = "../../crates/agent-ops" }
+serde_json.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+ironvault-server = { path = "../server" }
+tokio.workspace = true
+axum-server.workspace = true
+rustls.workspace = true
+reqwest.workspace = true
+fs2.workspace = true
+serde.workspace = true

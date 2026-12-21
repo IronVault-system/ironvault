@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/client",
+    "crates/agent-ops",
+    "apps/agent",
+    "apps/server",
+    "apps/live-recovery",
+    "apps/windows-gui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+sha2 = "0.10"
+zstd = "0.13"
+fastcdc = "3"
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+fs2 = "0.4"
+walkdir = "2"
+globset = "0.4"
+filetime = "0.2"
+rand = "0.8"
+hex = "0.4"
+similar = "2"
+tempfile = "3"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+axum = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+time = "0.3"
+rcgen = { version = "0.13", features = ["x509-parser"] }
+argon2 = "0.5"
+base64 = "0.22"
+chacha20poly1305 = "0.10"

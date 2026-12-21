@@ -1,0 +1,72 @@
+# Example IronVault server configuration (version 1).
+#
+# Generate a development CA/server certificate (for production, use your PKI):
+#   ironvault-server gen-dev-certs --dir /etc/ironvault/tls --host backup.example
+#
+# Hash an agent token for token_sha256 (read from stdin):
+#   printf 'long-random-agent-token\n' | ironvault-server hash-token
+#
+# Optional repository encryption at rest (generate a key file, keep it secret):
+#   ironvault-server gen-encryption-key --out /etc/ironvault/server.key
+# and set in [server]:
+#   encryption_key_file = "/etc/ironvault/server.key"
+
+config_version = 1
+
+[server]
+# Agent API listen address. TLS is mandatory; agents connect outbound.
+listen = "0.0.0.0:8443"
+# PEM certificate chain (leaf first) and private key.
+cert_file = "/etc/ironvault/tls/server-cert.pem"
+key_file = "/etc/ironvault/tls/server-key.pem"
+# Repository directory (created if missing; must be on reliable storage).
+repository = "/var/lib/ironvault/repository"
+
+# Optional mutual TLS (mTLS): require every agent/recovery client to present a
+# certificate signed by this CA. Issue client certificates with:
+#   ironvault-server issue-client-cert --ca-cert ca.pem --ca-key ca-key.pem \
+#       --name laptop --out /etc/ironvault/clients/laptop
+# Revoke a client certificate by adding its SHA-256 fingerprint (printed by
+# issue-client-cert or `ironvault-server cert-fingerprint client-cert.pem`)
+# to revoked_client_cert_sha256, then restart the server. Rotation: issue a
+# new certificate, deploy it, then revoke the old fingerprint.
+# client_ca_file = "/etc/ironvault/tls/ca.pem"
+# revoked_client_cert_sha256 = ["<64-char-lowercase-hex-sha256>"]
+
+[retention]
+# Server-authoritative retention. Agents cannot change or bypass this.
+# Daily tier: keep every snapshot from the last 30 days.
+daily_days = 30
+# Monthly pins: for each of the last 12 calendar months, pin the latest
+# complete snapshot created in that month so it survives daily expiry.
+monthly_months = 12
+# Yearly pins: 0 disables the yearly tier.
+yearly_years = 0
+
+[[agents]]
+id = "laptop"
+# SHA-256 hex of the agent's bearer token; plaintext tokens are never stored.
+token_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+# Scopes are separate: backup uploads blocks/snapshots; read lists/downloads
+# snapshots for browse, diff, and restore.
+scopes = ["backup", "read"]
+
+# Separate read-only recovery credential for the same backup identity
+# (`agent_id` defaults to `id` when omitted). It can read "laptop" snapshots
+# and blocks but cannot upload blocks or commit snapshots.
+[[agents]]
+id = "laptop-recovery"
+agent_id = "laptop"
+token_sha256 = "1111111111111111111111111111111111111111111111111111111111111111"
+scopes = ["read"]
+
+# Alternatively authenticate with login + password (HTTP Basic over TLS).
+# Generate password_hash by piping the password to:
+#   ironvault-server hash-password
+# Each credential entry must use EITHER token_sha256 OR login + password_hash.
+# [[agents]]
+# id = "laptop-login"
+# agent_id = "laptop"
+# login = "alice"
+# password_hash = "$argon2id$v=19$m=19456,t=2,p=1$...$..."
+# scopes = ["backup", "read"]

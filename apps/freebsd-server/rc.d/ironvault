@@ -1,0 +1,37 @@
+#!/bin/sh
+#
+# PROVIDE: ironvault
+# REQUIRE: NETWORKING FILESYSTEMS
+# KEYWORD: shutdown
+#
+# Add the following lines to /etc/rc.conf to enable IronVault server:
+#
+#   ironvault_enable="YES"
+#   # ironvault_config="/usr/local/etc/ironvault/server.toml"
+#   # ironvault_user="ironvault"
+#
+. /etc/rc.subr
+
+name="ironvault"
+rcvar="ironvault_enable"
+
+load_rc_config "${name}"
+
+: ${ironvault_enable:="NO"}
+: ${ironvault_config:="/usr/local/etc/ironvault/server.toml"}
+: ${ironvault_user:="ironvault"}
+# rc.subr runs the command as ${name}_user (ironvault) via su(1), so keep the
+# daemon(8) pid file in the ironvault-owned state directory rather than the
+# root-only /var/run.
+: ${ironvault_pidfile:="/var/db/ironvault/ironvault.pid"}
+
+pidfile="${ironvault_pidfile}"
+# rc.subr matches the pid file against procname; daemon(8) writes the child
+# (server) pid, so status/stop must look for the server process.
+procname="/usr/local/sbin/ironvault-server"
+command="/usr/sbin/daemon"
+# -f closes stdio so service start does not hold the caller's terminal open;
+# -S/-T route the server's log output to syslog with tag "ironvault".
+command_args="-f -p ${pidfile} -S -T ironvault /usr/local/sbin/ironvault-server run --config ${ironvault_config}"
+
+run_rc_command "$1"
