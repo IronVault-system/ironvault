@@ -282,3 +282,13 @@ button.danger:hover { background: var(--danger-bg); }
   .section-head { flex-direction: column; }
   .section-head button { width: 100%; }
 }
+
+.app-ai-disclosure {
+  margin-top: 24px;
+  padding: 12px 2px 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.app-ai-disclosure strong { color: var(--ink); }

@@ -720,6 +720,7 @@ fn web_ui_and_admin_config_api_require_admin_scope() {
     assert!(html.contains("IronVault"));
     assert!(html.contains("/ui/app.js"));
     assert!(html.contains("/ui/app.css"));
+    assert!(html.contains("AI-assisted development"));
 
     let resp = client.get(server.url("/ui/")).send().unwrap();
     assert_eq!(resp.status(), StatusCode::OK);

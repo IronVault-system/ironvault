@@ -530,6 +530,21 @@ mod win {
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER,
             );
 
+            let mut ai_rect = RECT {
+                left: 22,
+                top: CLIENT_H - 78,
+                right: SIDEBAR_W - 16,
+                bottom: CLIENT_H - 52,
+            };
+            let ai_note = wide("AI-assisted development");
+            DrawTextW(
+                hdc,
+                ai_note.as_ptr(),
+                -1,
+                &mut ai_rect,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER,
+            );
+
             let mut foot_rect = RECT {
                 left: 22,
                 top: CLIENT_H - 42,

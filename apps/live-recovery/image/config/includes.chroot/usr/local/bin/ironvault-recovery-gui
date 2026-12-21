@@ -530,6 +530,14 @@ class RecoveryGui:
         ).pack(anchor="w")
         tk.Label(
             bottom,
+            text="AI-assisted development\nReview before production use",
+            justify="left",
+            bg=SIDEBAR_BG,
+            fg=SIDEBAR_MUTED,
+            font=(FONT, 8),
+        ).pack(anchor="w", pady=(8, 0))
+        tk.Label(
+            bottom,
             text="ironvault-recovery-gui  v0.1.0",
             bg=SIDEBAR_BG,
             fg=SIDEBAR_MUTED,

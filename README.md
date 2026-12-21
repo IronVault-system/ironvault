@@ -9,6 +9,13 @@ increment of the product: a shared Rust core, an HTTPS backup server, and
 Linux/FreeBSD/Windows agents that can back up, browse, diff, and restore
 snapshots with server-authoritative retention and safe garbage collection.
 
+> **AI-assisted development disclosure:** IronVault's code, tests,
+> documentation, packaging, and website were produced with substantial
+> assistance from AI coding agents (including OpenCode agents powered by
+> DeepSeek models). AI-generated changes can contain mistakes: review, test
+> restores, and perform a security review before production use. See
+> [AI_DISCLOSURE.md](AI_DISCLOSURE.md) for details.
+
 ## Easy installation
 
 ### Linux server — one-command installer
