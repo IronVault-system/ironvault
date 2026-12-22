@@ -189,6 +189,27 @@ Verified:
   SHA-256 values matched the host manifest. Because the payloads were random,
   compression/dedup saved only ~4.1% (84.35 MiB), as expected for this
   worst-case test.
+- **MySQL 8.4.7 structured-data storage test** (2026-12-22, see
+  `docs/windows-mysql-storage-test.md`): MySQL Community Server 8.4.7 was
+  installed on Windows, a five-table `shopdb` database with 14.9 million rows
+  was populated on a 4 GiB VHD/PhysicalDrive4, and `mysqldump` produced a
+  2,120,065,100-byte `shopdb.sql` dump on a near-full 2 GiB
+  VHD/PhysicalDrive5 (9.16 MiB free). Both disks were backed up with
+  `backup-disk` into the same fresh plaintext repository:
+  - dump snapshot `20261222T143428Z-b8abbcadc29f8f97` (`mysqldump2g`) stored
+    288,266,808 bytes (274.91 MiB, 13.423% of the 2 GiB disk; 86.577% saved,
+    7.45x), 5,997 block references / 5,980 unique blocks, 0 errors;
+  - data snapshot `20261222T144707Z-5aefbacd1a3bfee6` (`mysqldata2g`) stored
+    708,076,416 bytes (675.27 MiB, 16.486% of the 4 GiB disk; 83.514% saved,
+    6.07x) in 510.05 s, 9,437 references / 9,172 unique blocks, 0 errors;
+  - combined repository storage for both snapshots: 996,343,174 bytes
+    (950.19 MiB) for 6 GiB raw disk (84.535% saved); `ironvault-server
+    verify` reported "all referenced blocks verified".
+  - Live Recovery `restore-disk` restored the 2 GiB dump disk in QEMU/KVM:
+    whole-disk SHA-256 matched the manifest content hash and the restored
+    `shopdb.sql` SHA-256 matched the Windows source dump hash. The 4 GiB
+    InnoDB data-disk snapshot was backed up and verified but not separately
+    restored through Live Recovery.
 - **Windows VSS backup consistency** (`use_vss = true` on a job, opt-in):
   `crates/core` supports mapped `(logical, actual)` backup sources so
   snapshot paths keep the original drive-letter paths while files are read

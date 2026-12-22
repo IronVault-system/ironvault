@@ -136,6 +136,27 @@ incompressible. See `docs/windows-2gb-disk-test.md` for the full analysis.
 | --- | --- |
 | ![File types and sizes on the 2 GiB disk](docs/images/windows-2gb-disk-details.png) | ![Remaining file sizes at the bottom of the list](docs/images/windows-2gb-disk-details-bottom.png) |
 
+### MySQL structured-data storage test
+
+A Windows MySQL 8.4.7 `shopdb` database with 14.9 million rows across five
+tables was dumped to a 2.02 GiB `shopdb.sql` file on a nearly full 2 GiB VHD
+(9.16 MiB free), and the 4 GiB InnoDB data directory was captured as a second
+disk snapshot. Both ordinary structured workloads compressed strongly:
+the SQL dump disk stored 288,266,808 bytes (274.91 MiB / 13.4% of the 2 GiB
+disk, 86.6% saved), and the InnoDB data disk stored 708,076,416 bytes
+(675.27 MiB / 16.5% of the 4 GiB disk, 83.5% saved). The dump disk was
+restored through Live Recovery byte-for-byte: whole-disk SHA-256 matched the
+snapshot content hash and the restored `shopdb.sql` SHA-256 matched the
+original dump. See `docs/windows-mysql-storage-test.md`.
+
+| MySQL disks (dump + InnoDB data) | SQL dump file on the 2 GiB disk |
+| --- | --- |
+| ![Windows Explorer This PC showing IVMYSQLDATA (M:) with 124 MB free of 3.99 GB and IVMYSQLDUMP (N:) with 9.16 MB free of 1.99 GB](docs/images/windows-mysql-disk-usage.png) | ![Windows Explorer list view showing shopdb.sql, 2,070,377 KB, on IVMYSQLDUMP (N:) without file contents](docs/images/windows-mysql-dump-files.png) |
+
+| MySQL data directory files | `shopdb` InnoDB tablespace files |
+| --- | --- |
+| ![Windows Explorer details view of the MySQL data directory showing files and directories without contents](docs/images/windows-mysql-data-dir.png) | ![Windows Explorer details view of the shopdb InnoDB files events.ibd, order_items.ibd, orders.ibd, customers.ibd, and products.ibd without contents](docs/images/windows-mysql-shopdb-files.png) |
+
 ## Status
 
 Implemented and tested on Linux, Windows 11 (VM), and FreeBSD 15.2 (VM) as
@@ -207,7 +228,11 @@ noted below:
   Windows physical-disk image inside the Live Recovery environment with
   NTFS content verified (see `docs/windows-winapps.md`); near-full 2 GiB
   randomized-disk storage test measured 1.918 GiB repository usage and
-  byte-for-byte recovery of all 24 files (see `docs/windows-2gb-disk-test.md`).
+  byte-for-byte recovery of all 24 files (see `docs/windows-2gb-disk-test.md`);
+  MySQL 8.4.7 structured-data backup measured 288,266,808 bytes for a
+  near-full 2 GiB SQL dump disk and 708,076,416 bytes for a 4 GiB InnoDB data
+  disk, with byte-for-byte Live Recovery restore of the SQL dump disk (see
+  `docs/windows-mysql-storage-test.md`).
 
 - Linux distribution and Docker-container tests (2026-12-21, see
   `docs/linux-freebsd-testing.md`): bookworm-built Linux agent validated,
