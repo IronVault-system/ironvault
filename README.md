@@ -144,10 +144,13 @@ tables was dumped to a 2.02 GiB `shopdb.sql` file on a nearly full 2 GiB VHD
 disk snapshot. Both ordinary structured workloads compressed strongly:
 the SQL dump disk stored 288,266,808 bytes (274.91 MiB / 13.4% of the 2 GiB
 disk, 86.6% saved), and the InnoDB data disk stored 708,076,416 bytes
-(675.27 MiB / 16.5% of the 4 GiB disk, 83.5% saved). The dump disk was
-restored through Live Recovery byte-for-byte: whole-disk SHA-256 matched the
-snapshot content hash and the restored `shopdb.sql` SHA-256 matched the
-original dump. See `docs/windows-mysql-storage-test.md`.
+(675.27 MiB / 16.5% of the 4 GiB disk, 83.5% saved). Both disks were
+restored through Live Recovery in QEMU/KVM and verified byte-for-byte: the
+2 GiB SQL dump disk restored in 212 s with whole-disk SHA-256 and
+`shopdb.sql` SHA-256 matches; the 4 GiB InnoDB data disk restored in 150 s
+(2m 30s) with whole-disk SHA-256 matching the manifest hash and all 180
+restored `mysql-data` files matching the source hashes. See
+`docs/windows-mysql-storage-test.md`.
 
 | MySQL disks (dump + InnoDB data) | SQL dump file on the 2 GiB disk |
 | --- | --- |

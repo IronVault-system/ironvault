@@ -4,8 +4,9 @@ This test measured IronVault storage and recovery with a realistic Windows
 database workflow: MySQL Community Server 8.4.7 on Windows was populated with
 a multi-million-row `shopdb` database, dumped to SQL, and the near-full SQL
 dump disk plus the InnoDB data directory disk were captured with the Windows
-`ironvault-agent` whole-disk backup. The SQL dump disk was then restored
-through the bootable Live Recovery environment and verified byte-for-byte.
+`ironvault-agent` whole-disk backup. Both snapshots were then restored
+through the bootable Live Recovery environment and verified byte-for-byte
+against the manifest content hashes and source file hashes.
 
 Unlike the randomized 2 GiB disk test, the payload here is ordinary,
 structured application data: text, SQL syntax, repeated row templates,
@@ -178,9 +179,11 @@ data.
 
 ## Recovery verification
 
-The SQL dump-disk snapshot was restored through the bootable Live Recovery
-ISO in QEMU/KVM (2 vCPUs, 1.5 GiB RAM, 2 GiB target raw disk `/dev/vda`)
-using a read-only recovery token (`scopes = ["read"]`) and the server CA:
+Both disk snapshots were restored through the bootable Live Recovery ISO in
+QEMU/KVM (2 vCPUs, 1.5 GiB RAM, fresh raw target disk `/dev/vda`) using a
+read-only recovery token (`scopes = ["read"]`) and the server CA.
+
+### SQL dump disk (2 GiB)
 
 ```text
 ironvault-recovery history
@@ -192,7 +195,7 @@ ironvault-recovery restore-disk 20261222T143428Z-b8abbcadc29f8f97 \
 ```
 
 - Restore log window inside the Live VM: 14:47:53 to 14:51:25 UTC
-  (~3 min 32 s). The tool reported:
+  (~3 min 32 s / 212 s). The tool reported:
   `disk restore complete: 2147483648 bytes written to /dev/vda (5997 verified blocks, whole partition)`.
 - Whole-disk SHA-256 of the restored image matched the manifest content hash
   exactly:
@@ -202,11 +205,37 @@ ironvault-recovery restore-disk 20261222T143428Z-b8abbcadc29f8f97 \
   `b119846efa727357b757efdc135bbcd8f973e5b03575dd783d6b16a2a390a622`
   matched the Windows source dump hash. The restored file's MySQL dump
   header/footer were also readable.
+
+### InnoDB data disk (4 GiB)
+
+```text
+ironvault-recovery restore-disk 20261222T144707Z-5aefbacd1a3bfee6 \
+  disks/PhysicalDrive4 --to /dev/vda --plan
+ironvault-recovery restore-disk 20261222T144707Z-5aefbacd1a3bfee6 \
+  disks/PhysicalDrive4 --to /dev/vda --confirm <code>
+```
+
+- Restore log window inside the Live VM: 15:28:59 to 15:31:29 UTC
+  (~2 min 30 s / 150 s). The tool reported:
+  `disk restore complete: 4294967296 bytes written to /dev/vda (9437 verified blocks, whole partition)`.
+- Whole-disk SHA-256 of the restored image matched the manifest content hash
+  exactly:
+  `84d8b24ae5c87f262f44f336d78974911c61c053442f0ac8e31c254b41704554`.
+  The host target image `target-4g.img` also matched that hash
+  (`INNODB_LIVE_RESTORE_HASH_OK`).
+- The restored NTFS partition `/dev/vda1` was mounted read-only with
+  `ntfs-3g` inside the live VM. Its `mysql-data` directory contained 180
+  files totaling 4,140,529,079 bytes (3,948.72 MiB), matching the source
+  data directory. All 180 restored file SHA-256 values matched the Windows
+  source hash list (`HASH_ALL_MATCH=YES`), including sample hashes for
+  `shopdb/events.ibd` (`230f047e7d622111aae3b40c4cc3b73a284240d86da84793249053c93a25d2c7`)
+  and `undo_001` (`9580fb3363f3216ae99dfadca4eb00d929a847de648e2c3b61ab3ec09ad83e30`).
 - Server-side integrity check: `ironvault-server verify --config server.toml`
   reported `all referenced blocks verified` for both snapshots.
-- Only the 2 GiB SQL dump-disk snapshot was restored through Live Recovery.
-  The 4 GiB InnoDB data-disk snapshot was backed up and included in the
-  server-side verification, but was not separately restored in this test.
+
+Verification was at whole-disk and file-hash level with the restored files
+mounted read-only; neither restored image was booted as Windows or used to
+restart MySQL and run queries.
 
 ## Comparison with the randomized 2 GiB test
 

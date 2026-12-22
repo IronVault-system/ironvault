@@ -205,11 +205,13 @@ Verified:
   - combined repository storage for both snapshots: 996,343,174 bytes
     (950.19 MiB) for 6 GiB raw disk (84.535% saved); `ironvault-server
     verify` reported "all referenced blocks verified".
-  - Live Recovery `restore-disk` restored the 2 GiB dump disk in QEMU/KVM:
-    whole-disk SHA-256 matched the manifest content hash and the restored
-    `shopdb.sql` SHA-256 matched the Windows source dump hash. The 4 GiB
-    InnoDB data-disk snapshot was backed up and verified but not separately
-    restored through Live Recovery.
+  - Live Recovery `restore-disk` restored both disk snapshots in QEMU/KVM.
+    For the 2 GiB dump disk (212 s), whole-disk SHA-256 matched the manifest
+    content hash and the restored `shopdb.sql` SHA-256 matched the Windows
+    source dump hash. For the 4 GiB InnoDB data disk (150 s / 2m 30s,
+    9,437 verified blocks), whole-disk SHA-256 matched the manifest content
+    hash and all 180 restored `mysql-data` files (4,140,529,079 bytes)
+    matched the source SHA-256 list.
 - **Windows VSS backup consistency** (`use_vss = true` on a job, opt-in):
   `crates/core` supports mapped `(logical, actual)` backup sources so
   snapshot paths keep the original drive-letter paths while files are read
