@@ -176,6 +176,19 @@ Verified:
   - Windows-captured disk entries currently have `partitions = []` (sysfs
     partition probing is Linux-only), so whole-disk restore is supported while
     `--partition` restore works for images captured on Linux block devices.
+- **2 GiB near-full randomized-disk storage test** (2026-12-22, see
+  `docs/windows-2gb-disk-test.md`): a fresh 2 GiB Windows VHD/PhysicalDrive3
+  was filled with 24 mixed-type high-entropy files (2,010 MiB, ~21 MiB free)
+  and backed up with `backup-disk --job opt2g`. Snapshot
+  `20261222T134023Z-acd8a9943337569e` committed 6,635 new + 28 reused blocks
+  (0 errors, 240.77 s) and stored 2,059,036,035 bytes total (1.918 GiB, 95.9%
+  of the 2 GiB disk) in an empty plaintext repository; `ironvault-server
+  verify` reported "all referenced blocks verified". Live Recovery
+  `restore-disk` restored the image to a 2 GiB target in QEMU/KVM: whole-disk
+  SHA-256 matched the manifest content hash and all 24 restored NTFS file
+  SHA-256 values matched the host manifest. Because the payloads were random,
+  compression/dedup saved only ~4.1% (84.35 MiB), as expected for this
+  worst-case test.
 - **Windows VSS backup consistency** (`use_vss = true` on a job, opt-in):
   `crates/core` supports mapped `(logical, actual)` backup sources so
   snapshot paths keep the original drive-letter paths while files are read

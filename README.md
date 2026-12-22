@@ -119,6 +119,23 @@ Screenshots are from the recorded Windows 11 and Live Recovery VM test runs.
 | ![Live Recovery recovery points](docs/images/live-gui.png) | ![Live Recovery restore files](docs/images/live-restore-files.png) |
 | ![Live Recovery diff compare](docs/images/live-diff.png) | ![Live Recovery whole-disk restore plan](docs/images/live-disk-plan.png) |
 
+### 2 GiB randomized-disk storage test
+
+A 2 GiB Windows VHD filled with 24 high-entropy mixed-type files (2,010 MiB
+of data, ~21 MiB free) was captured with `backup-disk`, restored through Live
+Recovery, and verified byte-for-byte. The first snapshot stored 2,059,036,035
+bytes (1.918 GiB / 95.9% of the raw disk) in the repository; compression and
+deduplication saved 4.1% because the synthetic payloads were deliberately
+incompressible. See `docs/windows-2gb-disk-test.md` for the full analysis.
+
+| Disk usage | All 24 files (names only) |
+| --- | --- |
+| ![IVOPT2G (G:) with 21.0 MB free of 1.99 GB](docs/images/windows-2gb-disk-usage.png) | ![All 24 randomized files listed in Windows Explorer](docs/images/windows-2gb-disk-files.png) |
+
+| Details (top) | Details (bottom) |
+| --- | --- |
+| ![File types and sizes on the 2 GiB disk](docs/images/windows-2gb-disk-details.png) | ![Remaining file sizes at the bottom of the list](docs/images/windows-2gb-disk-details-bottom.png) |
+
 ## Status
 
 Implemented and tested on Linux, Windows 11 (VM), and FreeBSD 15.2 (VM) as
@@ -188,7 +205,9 @@ noted below:
   flows, **whole-disk raw backup from `\\.\PhysicalDriveN`**
   (`backup-disk` / `list-disks` CLI and GUI Disk page), and restore of a
   Windows physical-disk image inside the Live Recovery environment with
-  NTFS content verified (see `docs/windows-winapps.md`).
+  NTFS content verified (see `docs/windows-winapps.md`); near-full 2 GiB
+  randomized-disk storage test measured 1.918 GiB repository usage and
+  byte-for-byte recovery of all 24 files (see `docs/windows-2gb-disk-test.md`).
 
 - Linux distribution and Docker-container tests (2026-12-21, see
   `docs/linux-freebsd-testing.md`): bookworm-built Linux agent validated,
